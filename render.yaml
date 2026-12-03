@@ -1,0 +1,21 @@
+# Render Blueprint for the auth API (free instance: sleeps after inactivity, disk is wiped on restart
+# → keep users in Turso via DATABASE_URL, not in a local file). Frontend goes on a static host.
+services:
+  - type: web
+    name: museum-p2p-auth
+    runtime: docker
+    plan: free
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_AUTH_TOKEN
+        sync: false
+      - key: JWT_PRIVATE_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

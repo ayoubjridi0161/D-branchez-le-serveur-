@@ -1,0 +1,32 @@
+# Local dev: `docker compose up --build`  →  API on http://localhost:8787
+# With the Vite frontend too: `docker compose --profile web up --build`  →  http://localhost:5173
+services:
+  api:
+    build: ./server
+    ports: ["8787:8787"]
+    environment:
+      NODE_ENV: development          # temporary JWT key if JWT_PRIVATE_KEY is empty
+      DATABASE_URL: ${DATABASE_URL:-file:./data/museum.db}
+      DATABASE_AUTH_TOKEN: ${DATABASE_AUTH_TOKEN:-}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+    volumes:
+      - api-data:/app/data           # SQLite file survives `docker compose down`
+    restart: unless-stopped
+
+  web:
+    profiles: ["web"]
+    image: node:22-slim
+    working_dir: /app
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    ports: ["5173:5173"]
+    environment:
+      VITE_API_URL: http://localhost:8787
+    volumes:
+      - ./:/app
+      - web-node-modules:/app/node_modules
+    depends_on: [api]
+
+volumes:
+  api-data:
+  web-node-modules:
