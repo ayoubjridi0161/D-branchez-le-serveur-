@@ -3,7 +3,6 @@ import { IndexeddbPersistence } from 'y-indexeddb'
 import { joinRoom } from '@trystero-p2p/mqtt'
 import { APP_ID, type ArticleIndexEntry, type Hash, type HelloMsg, type Jwt, type UserId } from './types'
 import { getChunk, heldAmong, putChunk, sha256 } from './chunks'
-import { profilesOf } from './data'
 
 const ASK_TIMEOUT_MS = 3000
 const CHUNK_TIMEOUT_MS = 15000
@@ -28,7 +27,8 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
   // first, so an old token from a previous session cannot win the merge.
   if (token) {
     void persistence.whenSynced.then(() => {
-      if (profilesOf(doc).get(selfId) !== token) profilesOf(doc).set(selfId, token)
+      const profiles = doc.getMap<Jwt>('profiles')
+      if (profiles.get(selfId) !== token) profiles.set(selfId, token)
     })
   }
   const room = joinRoom({ appId: APP_ID }, roomId)

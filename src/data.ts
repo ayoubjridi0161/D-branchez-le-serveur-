@@ -1,13 +1,35 @@
 import * as Y from 'yjs'
 import { chunkFile } from './chunks'
-import type { ArticleIndexEntry, EntryPayload, Jwt, UserId } from './types'
+import { VerifiedMap } from './verified-map'
+import { newerEntry, newerToken, signArticle, signEntry, usernameOf, verifyArticle, verifyEntry, verifyProfile } from './verify'
+import type { Jwt, Session, SignedArticle, SignedEntry, UserId } from './types'
 
-// The shared Yjs layout (see types.ts). getMap returns the same instance on every call.
-export const catalogOf = (doc: Y.Doc) => doc.getMap<ArticleIndexEntry>('catalog')
-export const votesOf = (doc: Y.Doc, articleId: string) => doc.getMap<EntryPayload>(`votes:${articleId}`)
-export const leaderboardOf = (doc: Y.Doc, gameId: string) => doc.getMap<EntryPayload>(`leaderboard:${gameId}`)
-export const profilesOf = (doc: Y.Doc) => doc.getMap<Jwt>('profiles')
+// ---------- Shared maps, read only through verified views ----------
+// Raw maps may contain anything a peer wrote. The views hold only values that passed verification.
+const views = new WeakMap<Y.Doc, Map<string, VerifiedMap<unknown>>>()
 
+function view<T>(doc: Y.Doc, name: string, check: (key: string, value: T) => Promise<boolean>, better: (a: T, b: T) => boolean) {
+  let byName = views.get(doc)
+  if (!byName) views.set(doc, (byName = new Map()))
+  let v = byName.get(name) as VerifiedMap<T> | undefined
+  if (!v) {
+    v = new VerifiedMap(doc.getMap<T>(name), check, better)
+    byName.set(name, v as VerifiedMap<unknown>)
+  }
+  return v
+}
+
+const isVote = (v: number) => v === -1 || v === 0 || v === 1
+const isScore = (v: number) => Number.isFinite(v)
+
+export const catalogView = (doc: Y.Doc) => view<SignedArticle>(doc, 'catalog', verifyArticle, () => false) // articles never change
+export const votesView = (doc: Y.Doc, articleId: string) =>
+  view<SignedEntry>(doc, `votes:${articleId}`, (k, e) => verifyEntry(`votes:${articleId}`, k, e, isVote), newerEntry)
+export const leaderboardView = (doc: Y.Doc, gameId: string) =>
+  view<SignedEntry>(doc, `leaderboard:${gameId}`, (k, e) => verifyEntry(`leaderboard:${gameId}`, k, e, isScore), newerEntry)
+export const profilesView = (doc: Y.Doc) => view<Jwt>(doc, 'profiles', verifyProfile, newerToken)
+
+// ---------- Names ----------
 const ADJECTIVES = ['Curious', 'Gentle', 'Brave', 'Quiet', 'Swift', 'Clever', 'Bright', 'Calm', 'Bold', 'Witty', 'Lucky', 'Merry', 'Noble', 'Sunny', 'Wise', 'Jolly']
 const ANIMALS = ['Otter', 'Falcon', 'Fox', 'Owl', 'Panda', 'Lynx', 'Heron', 'Koala', 'Badger', 'Dolphin', 'Raven', 'Tiger', 'Beaver', 'Hedgehog', 'Seal', 'Wolf']
 
@@ -19,54 +41,53 @@ export function randomName(id: string) {
   return `${ADJECTIVES[h % ADJECTIVES.length]} ${ANIMALS[(h >>> 4) % ANIMALS.length]} ${(h >>> 8) % 100}`
 }
 
-// Username from the login token the user published, else a random name.
-// ponytail: token signature not checked yet; Phase 2 verifies it with the server's public key.
+// Username from a verified login token, else a random name.
 export function displayName(doc: Y.Doc, userId: UserId) {
-  const token = profilesOf(doc).get(userId)
-  try {
-    const claims = JSON.parse(atob(token!.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
-    if (claims.sub === userId && typeof claims.username === 'string') return claims.username as string
-  } catch {
-    // no token or unreadable: fall through
-  }
-  return randomName(userId)
+  const token = profilesView(doc).valid.get(userId)
+  return token ? usernameOf(token) : randomName(userId)
 }
 
+// ---------- Writes (all signed) ----------
+
 // Cut the file into chunks kept in this browser, then list it in the shared catalog.
-// ponytail: anyone can upload until Phase 2 adds accounts; restrict to admins there.
-export async function uploadArticle(doc: Y.Doc, uploaderId: UserId, file: File, title: string, summary: string) {
+// ponytail: any logged-in user can upload; restrict to admins later via a role in the token.
+export async function uploadArticle(doc: Y.Doc, session: Session, file: File, title: string, summary: string) {
   const chunks = await chunkFile(file)
-  const id = crypto.randomUUID()
-  catalogOf(doc).set(id, {
-    id,
+  const article = await signArticle(session, {
+    id: crypto.randomUUID(),
     title,
     summary,
-    uploaderId,
+    uploaderId: session.user.id,
     uploadedAt: Date.now(),
     mime: file.type || 'application/octet-stream',
     size: file.size,
     chunks,
   })
-  return id
+  doc.getMap<SignedArticle>('catalog').set(article.id, article)
+  return article.id
 }
+
+// Last counter this browser signed per map, so two quick clicks never reuse one.
+const lastCounter = new Map<string, number>()
 
 // Keyed by userId, so a new write replaces the old one: no double counting.
-// ponytail: unsigned until Phase 2 adds signatures and verifyEntry().
-function writeEntry(map: Y.Map<EntryPayload>, userId: UserId, value: number) {
-  const prev = map.get(userId)
-  map.set(userId, { userId, value, counter: (prev?.counter ?? 0) + 1, ts: Date.now() })
+async function writeEntry(doc: Y.Doc, scope: string, current: SignedEntry | undefined, session: Session, value: number) {
+  const counter = Math.max(current?.counter ?? 0, lastCounter.get(scope) ?? 0) + 1
+  lastCounter.set(scope, counter)
+  const entry = await signEntry(session, scope, { userId: session.user.id, value, counter, ts: Date.now() })
+  doc.getMap<SignedEntry>(scope).set(session.user.id, entry)
 }
 
-export function vote(doc: Y.Doc, articleId: string, userId: UserId, value: -1 | 0 | 1) {
-  writeEntry(votesOf(doc, articleId), userId, value)
+export function vote(doc: Y.Doc, session: Session, articleId: string, value: -1 | 0 | 1) {
+  const current = votesView(doc, articleId).valid.get(session.user.id)
+  return writeEntry(doc, `votes:${articleId}`, current, session, value)
 }
 
 // Keeps only the best score.
-export function submitScore(doc: Y.Doc, gameId: string, userId: UserId, score: number) {
-  const map = leaderboardOf(doc, gameId)
-  const best = map.get(userId)?.value
-  if (best === undefined || score > best) writeEntry(map, userId, score)
+export async function submitScore(doc: Y.Doc, session: Session, gameId: string, score: number) {
+  const current = leaderboardView(doc, gameId).valid.get(session.user.id)
+  if (current === undefined || score > current.value) await writeEntry(doc, `leaderboard:${gameId}`, current, session, score)
 }
 
-export const tally = (map: Y.Map<EntryPayload>) => [...map.values()].reduce((sum, e) => sum + e.value, 0)
-export const ranking = (map: Y.Map<EntryPayload>) => [...map.values()].sort((a, b) => b.value - a.value)
+export const tally = (entries: Iterable<SignedEntry>) => [...entries].reduce((sum, e) => sum + e.value, 0)
+export const ranking = (entries: Iterable<SignedEntry>) => [...entries].sort((a, b) => b.value - a.value)

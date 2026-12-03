@@ -15,9 +15,11 @@ export type Hash = string // hex SHA-256
 export type Base64 = string
 
 // ---------- Yjs document (Phase 1) ----------
-// doc.getMap<ArticleIndexEntry>('catalog')        key: article id
-// doc.getMap<EntryPayload>('votes:<articleId>')   key: userId (SignedEntry from Phase 2)
-// doc.getMap<EntryPayload>('leaderboard:<gameId>') key: userId (SignedEntry from Phase 2)
+// doc.getMap<SignedArticle>('catalog')           key: article id
+// doc.getMap<SignedEntry>('votes:<articleId>')    key: userId
+// doc.getMap<SignedEntry>('leaderboard:<gameId>') key: userId
+// doc.getMap<Jwt>('profiles')                     key: userId, value: that user's login token (gives the username)
+// Every peer verifies these values itself and ignores invalid ones (verify.ts, verified-map.ts).
 // doc.getMap<KnownPeer>('knownPeers')             key: userId (Phase 5)
 
 // An article is an uploaded file that never changes. Only this small entry is
@@ -31,6 +33,12 @@ export type ArticleIndexEntry = {
   mime: string // e.g. application/pdf, text/html, image/png
   size: number // bytes
   chunks: Hash[] // in file order; every chunk is CHUNK_SIZE except the last
+}
+
+// Signed by the uploader, so nobody can change the title or swap the chunk list.
+export type SignedArticle = ArticleIndexEntry & {
+  sig: Base64 // over ['catalog', id, title, summary, uploaderId, uploadedAt, mime, size, chunks]
+  token: Jwt
 }
 
 export type KnownPeer = {
@@ -53,8 +61,8 @@ export type EntryPayload = {
 }
 
 export type SignedEntry = EntryPayload & {
-  sig: Base64 // signature with the session private key over canonical JSON of EntryPayload
-  token: Jwt // proves userId owns the key that made sig
+  sig: Base64 // session private key over JSON of [mapName, userId, value, counter, ts]
+  token: Jwt // proves userId owns the key that made sig; ts must fall inside its validity
 }
 
 // ---------- Chunks (Phase 3) ----------
