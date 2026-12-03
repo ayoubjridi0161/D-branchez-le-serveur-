@@ -15,18 +15,22 @@ export type Hash = string // hex SHA-256
 export type Base64 = string
 
 // ---------- Yjs document (Phase 1) ----------
-// doc.getMap<ArticleIndexEntry>('articles')        key: article id
-// doc.getMap<SignedEntry>('votes:<articleId>')    key: userId
-// doc.getMap<SignedEntry>('leaderboard:<gameId>') key: userId
-// doc.getMap<KnownPeer>('knownPeers')             key: userId
-// doc.getText('body:<articleId>')                 article text until it moves to chunks
+// doc.getMap<ArticleIndexEntry>('catalog')        key: article id
+// doc.getMap<EntryPayload>('votes:<articleId>')   key: userId (SignedEntry from Phase 2)
+// doc.getMap<EntryPayload>('leaderboard:<gameId>') key: userId (SignedEntry from Phase 2)
+// doc.getMap<KnownPeer>('knownPeers')             key: userId (Phase 5)
 
+// An article is an uploaded file that never changes. Only this small entry is
+// copied to everyone; the file itself lives as chunks spread over peers.
 export type ArticleIndexEntry = {
   id: string
   title: string
-  authorId: UserId
   summary: string
-  head: Head | null // null until the first commit (Phase 4)
+  uploaderId: UserId
+  uploadedAt: number
+  mime: string // e.g. application/pdf, text/html, image/png
+  size: number // bytes
+  chunks: Hash[] // in file order; every chunk is CHUNK_SIZE except the last
 }
 
 export type KnownPeer = {
@@ -59,58 +63,10 @@ export type SignedEntry = EntryPayload & {
   cert: Cert
 }
 
-// ---------- Chunks and manifests (Phase 3) ----------
-
-export type ChunkRef = {
-  id: Hash // SHA-256 of the chunk bytes
-  size: number
-  mime: string
-}
-
-export type Manifest = {
-  articleId: string
-  version: number
-  chunks: ChunkRef[]
-}
-// manifestHash = SHA-256(canonical JSON of Manifest)
-
-// ---------- Versioning (Phase 4) ----------
-
-// What the backend signs on a successful commit.
-export type HeadPayload = {
-  articleId: string
-  version: number
-  manifestHash: Hash
-  authorId: UserId
-  ts: number // server time, never the device clock
-}
-
-export type Head = HeadPayload & {
-  serverSig: Base64
-}
-
-// Local unsent edit, kept in IndexedDB until it commits.
-export type Draft = {
-  articleId: string
-  baseVersion: number
-  manifest: Manifest
-  savedAt: number
-}
-
-// ---------- IndexedDB stores (Phase 3–5) ----------
-// 'chunks'    key: Hash         value: ArrayBuffer
-// 'manifests' key: Hash         value: Manifest
-// 'chunkMeta' key: Hash         value: ChunkMeta (LRU + pinning)
-// 'drafts'    key: articleId    value: Draft
-// 'heads'     key: articleId    value: Head[] (last N versions)
-// 'identity'  key: 'self'       value: LocalIdentity
-
-export type ChunkMeta = {
-  id: Hash
-  size: number
-  lastAccess: number
-  pinned: boolean // own article or assigned by rendezvous hashing: never evicted
-}
+// ---------- Chunks (Phase 3) ----------
+// Chunk id = hex SHA-256 of its bytes, so a receiver can check any chunk it gets.
+// IndexedDB 'museum-chunks' / store 'chunks'   key: Hash   value: ArrayBuffer
+// IndexedDB 'identity'                          key: 'self' value: LocalIdentity (Phase 2)
 
 export type LocalIdentity = {
   userId: UserId
@@ -119,27 +75,15 @@ export type LocalIdentity = {
 }
 
 // ---------- Peer messages over Trystero ----------
-// room.makeAction<Uint8Array>('yjs')                                  Yjs update, already in p2p.ts
-// room.makeAction<HasMsg>('has')                                      who holds these chunks?
-// room.makeAction<HaveMsg>('have')                                    I hold these
-// room.makeAction<GetMsg, ArrayBuffer>('get', { kind: 'request' })    one chunk, bytes in the response
+// room.makeAction<Uint8Array>('yjs')                                  Yjs update
+// room.makeAction<Uint8Array>('yjs-sv')                               Yjs state vector, sent on join
 // room.makeAction<HelloMsg>('hello')                                  map Trystero peerId -> stable userId
+// room.makeAction<Hash[], Hash[]>('have', { kind: 'request' })        "which of these chunks do you hold?"
+// room.makeAction<Hash, ArrayBuffer>('get', { kind: 'request' })      one chunk's bytes
 
 export type HelloMsg = {
   userId: UserId
   cert: Cert | null
-}
-
-export type HasMsg = {
-  ids: Hash[]
-}
-
-export type HaveMsg = {
-  ids: Hash[]
-}
-
-export type GetMsg = {
-  id: Hash
 }
 
 // ---------- Backend API (Express + JWT) ----------
@@ -147,16 +91,3 @@ export type GetMsg = {
 export type CertRequest = {
   publicKey: JsonWebKey
 } // POST /cert -> Cert
-
-export type CommitRequest = {
-  baseVersion: number
-  manifestHash: Hash
-} // POST /articles/:id/commit -> 200 Head | 409 CommitConflict
-
-export type CommitConflict = {
-  current: Head
-}
-
-export type HeadsResponse = {
-  heads: Head[]
-} // GET /heads?since=<ts>
