@@ -14,7 +14,8 @@ export default function App() {
     }
   }, [])
   const [list, setList] = useState<GuestbookEntry[]>([])
-  const [peers, setPeers] = useState(0)
+  const [peers, setPeers] = useState<[string, string][]>([])
+  const [pings, setPings] = useState<Record<string, string>>({})
   const [text, setText] = useState('')
   const [author, setAuthor] = useState(() => localStorage.getItem('name') ?? 'Visitor')
 
@@ -23,17 +24,22 @@ export default function App() {
 
     const sync = () => setList(p2p.entries.toArray())
     p2p.entries.observe(sync)
-    const stopPeerJoin = p2p.room.onPeerJoin(() => setPeers((n) => n + 1))
-    const stopPeerLeave = p2p.room.onPeerLeave(() => setPeers((n) => Math.max(0, n - 1)))
+    const stopPeers = p2p.onPeersChange(() => setPeers([...p2p.peerUsers]))
     return () => {
       p2p.entries.unobserve(sync)
-      stopPeerJoin()
-      stopPeerLeave()
+      stopPeers()
     }
   }, [p2p])
 
   if (!p2p) {
     return <main>Connecting to the guestbook...</main>
+  }
+
+  const ping = (peerId: string) => {
+    p2p.room.ping(peerId).then(
+      (ms) => setPings((p) => ({ ...p, [peerId]: `${Math.round(ms)} ms` })),
+      () => setPings((p) => ({ ...p, [peerId]: 'no answer' })),
+    )
   }
 
   const add = () => {
@@ -46,7 +52,14 @@ export default function App() {
   return (
     <main style={{ maxWidth: 640, margin: '2rem auto', fontFamily: 'serif' }}>
       <h1>Guestbook of 2046</h1>
-      <p>{peers} peer(s) connected, no server involved in the data</p>
+      <p>You are <code>{p2p.selfId}</code>. {peers.length} peer(s) connected, no server involved in the data</p>
+      <ul>
+        {peers.map(([peerId, userId]) => (
+          <li key={peerId}>
+            <code>{userId}</code> <button onClick={() => ping(peerId)}>Ping</button> {pings[peerId]}
+          </li>
+        ))}
+      </ul>
       <input value={author} onChange={(e) => setAuthor(e.target.value)} />
       <input value={text} onChange={(e) => setText(e.target.value)} placeholder="An achievement worth preserving..." />
       <button onClick={add}>Add</button>
