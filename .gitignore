@@ -13,7 +13,7 @@ dist-ssr
 *.local
 
 
-./server
+/server
 
 # Editor directories and files
 .vscode/*
