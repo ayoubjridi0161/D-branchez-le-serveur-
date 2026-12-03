@@ -1,0 +1,346 @@
+MUSEUM P2P - WALKTHROUGH OF CHANGES
+====================================
+A plain-language log of what was changed in the app and why.
+Newest changes are at the bottom.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - Phase 0: Preparing the ground
+------------------------------------------------------------
+
+1. A shared "dictionary" of data (file: museum-p2p/src/types.ts)
+
+   Before building features, we wrote down the exact shape of every
+   piece of information the app will ever send or store: articles,
+   votes, scores, pieces of images, version numbers, and the
+   messages browsers send each other.
+   Think of it as agreeing on the forms everyone fills in, before
+   anyone starts filling them. Later steps all use these same forms,
+   so nothing gets lost in translation.
+
+   It also fixes a few house rules, for example:
+   - big files (images, videos) are cut into pieces of 256 KB
+   - every piece should be kept by 3 different users, so it
+     survives if one of them goes offline
+
+
+2. Every user now has a permanent ID (file: museum-p2p/src/p2p.ts)
+
+   The connection tool we use gives each browser a new random name
+   every time the page is opened. That is a problem: later we need
+   to know "who keeps which piece of an image", and that only works
+   if a user keeps the same name over time.
+   So the first time someone opens the app, it creates an ID for
+   them and remembers it in the browser. They keep it after reloads.
+   (Once login is added, this will be replaced by their account ID.)
+
+
+3. Browsers now introduce themselves (file: museum-p2p/src/p2p.ts)
+
+   When two browsers meet, each one now says "hello, this is my
+   permanent ID". That way every browser knows who it is talking to.
+
+
+4. The screen shows who is connected, with a "Ping" button
+   (file: museum-p2p/src/App.tsx)
+
+   The page now shows your own ID and a list of the other people
+   connected right now. Next to each person, a "Ping" button checks
+   that the connection really works and shows how fast it is
+   (in milliseconds), or "no answer" if they don't respond.
+
+   This also fixes a small bug: the old "X peers connected" counter
+   could show a wrong number, because it was counting up and down by
+   hand. It now reads the actual list of connected people.
+
+
+How to check Phase 0 works:
+   Open the app in two different browser profiles. Each should list
+   the other one's ID. Click "Ping": a number of milliseconds should
+   appear.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - Phase 1: Articles, votes and a leaderboard
+------------------------------------------------------------
+
+Phase 0 test passed: two browsers saw each other and pinged.
+
+1. The guestbook became a museum of articles
+   (files: museum-p2p/src/data.ts, museum-p2p/src/App.tsx)
+
+   The old guestbook is gone. The app now holds three kinds of
+   shared information, copied to every connected user:
+   - Articles: a title, a short summary, the text, and who wrote it.
+   - Votes: each user can upvote or downvote an article. Each person
+     has exactly one vote per article: voting again replaces the old
+     vote, and clicking the same button again removes it. So nobody
+     can vote twice.
+   - A leaderboard: each user's best score. Sending a lower score
+     does nothing; only a new record replaces the old one.
+
+   Everything is saved inside the browser itself, so it is still
+   there after closing the page, even without internet.
+
+   Note: for now, nothing stops a cheating user from changing someone
+   else's vote. Phase 2 fixes that with digital signatures.
+
+
+2. Smarter catching up when two users meet (file: museum-p2p/src/p2p.ts)
+
+   Before, when someone joined, every other user sent them their
+   ENTIRE copy of the data, every time. Now the newcomer first says
+   "here is what I already have", and the others send only what is
+   missing. Same result, much less data sent as the museum grows.
+
+
+3. New screens (file: museum-p2p/src/App.tsx)
+
+   - A list of articles, with a form to write and publish a new one.
+   - An article page with the text, Upvote and Downvote buttons, and
+     the live total score.
+   - The leaderboard, with a box to submit a score.
+   Users are shown by the first 8 characters of their ID until
+   accounts with real names arrive.
+
+
+How to check Phase 1 works:
+   Open the app in two browser profiles. Publish an article in one,
+   open it in the other, and vote: the score should change on both
+   screens within a second. Then turn off the internet, close and
+   reopen the second browser: everything should still be there.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - Change of plan: articles are files cut into pieces
+------------------------------------------------------------
+
+Articles are no longer written inside the app. An article is now a
+file (for example a PDF) that is uploaded once and never changed.
+This also brings forward most of Phase 3 of the plan.
+
+1. Uploading cuts the file into pieces (files: museum-p2p/src/chunks.ts,
+   museum-p2p/src/data.ts)
+
+   When a file is uploaded, the app cuts it into pieces of 256 KB
+   (a 10 MB PDF gives about 40 pieces). Each piece gets a unique
+   "fingerprint" computed from its exact content. The pieces are
+   stored inside the uploader's browser.
+
+   Only a small catalog card is shared with everyone: title, summary,
+   file type, size, and the list of piece fingerprints in the right
+   order. The file itself is NOT copied to everyone.
+
+
+2. Opening an article collects the pieces from other users
+   (file: museum-p2p/src/p2p.ts)
+
+   When someone opens an article:
+   - the app asks everyone online "which of these pieces do you have?"
+   - it downloads each missing piece from someone who has it,
+     a few at a time, and shows the progress
+   - it checks every piece against its fingerprint. A piece that was
+     damaged or tampered with is thrown away and requested from
+     someone else
+   - it puts the pieces back in order and shows the full article
+
+   After that, the viewer keeps the pieces, so they can open the
+   article again without internet, and they become one more person
+   others can download it from. The more people read an article,
+   the more copies exist.
+
+   If nobody online has a needed piece, the page says so and offers
+   a "Try again" button.
+
+
+3. Screens (file: museum-p2p/src/App.tsx)
+
+   - "Write an article" is replaced by "Upload an article": choose a
+     file, give it a title and a short summary.
+   - The article page shows the file itself (PDF, image, web page,
+     text...) plus a Download link. Votes are unchanged.
+   - For safety, uploaded web pages are shown in a locked frame, so
+     they cannot run hidden programs inside the app.
+
+   Test articles written during Phase 1 no longer appear: they were
+   in the old format.
+
+
+What changes in the plan:
+   - Phase 4 (handling two people editing the same article) is no
+     longer needed, since articles never change.
+   - Phase 2 must also protect the catalog, so only allowed people can
+     add articles. For now, anyone can upload.
+
+
+How to check it works:
+   In browser A, upload a file. In browser B, open it: you should see
+   "Collecting parts from peers", then the file. Then close A, open
+   the article in a third browser C: it should still open, served by B.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - Accounts and login
+------------------------------------------------------------
+
+The app is now connected to the login server (folder: museum-p2p/server).
+That server only handles accounts. Articles, votes and scores still
+travel directly between users, never through the server.
+
+1. Logging in (files: museum-p2p/src/auth.ts, museum-p2p/src/App.tsx)
+
+   At the top of the page there is now a username and password form,
+   with "Log in" and "Create account" buttons. Once logged in, the page
+   shows "Logged in as <name>" and a "Log out" button.
+
+   The app remembers the login after the page is closed, for 12 hours.
+   After that, the person needs to log in again.
+
+2. What needs an account
+
+   - Anyone, even without an account, can browse and read articles.
+   - Voting, submitting a score and uploading an article need an
+     account. The buttons are greyed out for guests.
+
+3. A digital "ID card" for each user (file: museum-p2p/src/auth.ts)
+
+   When someone logs in, their browser creates a secret key that
+   never leaves their computer, and sends only the matching public
+   part to the server. The server returns a signed "ID card" saying
+   "this key belongs to this user". Other users can check that
+   card without asking the server.
+   This is the groundwork for the next phase: votes and scores will
+   be signed with that secret key, so nobody can fake someone else's
+   vote.
+
+4. One permanent identity
+
+   Logged-in users now appear to others under their account ID
+   instead of a random browser ID. Guests keep the random one.
+
+5. Small fix on the server
+
+   One server test failed on Windows only, because Windows needs a
+   moment to release a file before it can be deleted. The test now
+   waits and retries. All 9 server tests pass.
+
+
+How to run it (two terminals):
+   1. cd museum-p2p/server, then: npm install, then: npm run dev
+      (the login server runs at http://localhost:8787)
+   2. cd museum-p2p, then: npm run dev
+      (the app runs at http://localhost:5173)
+   For a deployed server, put its address in museum-p2p/.env as
+   VITE_API_URL=https://your-server-address
+
+How to check it works:
+   Create an account, reload the page: you should still be logged in.
+   Log out: the vote buttons become greyed out again.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - Names instead of ID codes
+------------------------------------------------------------
+
+Users used to appear as a code like "3f9a1c2b". They now appear by name
+everywhere: the list of connected people, the leaderboard, and
+"uploaded by" on articles.
+(files: museum-p2p/src/data.ts, museum-p2p/src/p2p.ts, museum-p2p/src/App.tsx)
+
+- Logged-in users appear with their username. When someone logs in,
+  their browser shares their signed "ID card" from the login server,
+  and the other users read the name from it.
+- Guests, and people whose name is not known yet, get a random
+  friendly name such as "Noble Koala 5". The same person always gets
+  the same name, on every screen.
+- A random name always contains spaces and real usernames cannot, so
+  a guest can never look like a registered user.
+
+Note: for now the app trusts the name on the ID card without checking
+the server's signature. Phase 2 adds that check, so nobody can fake
+another user's name.
+
+How to check it works:
+   Log in on browser A, stay a guest on browser B. On B, A should
+   appear with their username. On A, B should appear with an
+   "Adjective Animal number" name.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - Phase 2: Nobody can fake someone else's vote
+------------------------------------------------------------
+
+Before, a cheating user with a modified app could change anyone's
+vote, score, name or article. Now everything written into the shared
+data carries a digital signature, and every user's app checks it.
+(files: museum-p2p/src/verify.ts, museum-p2p/src/verified-map.ts,
+museum-p2p/src/data.ts, museum-p2p/src/App.tsx)
+
+1. Everything is signed
+
+   Each vote, score and article is signed with the secret key that
+   the browser created at login (the key never leaves the computer).
+   It travels together with the user's "ID card" from the login
+   server, which says "this key belongs to this user".
+
+2. Everyone checks everything
+
+   When data arrives, each app checks three things:
+   - the ID card was really issued by our login server,
+   - the ID card belongs to the person the vote claims to be from,
+   - the signature really comes from that person's key.
+   Anything that fails is ignored. Scores and vote totals only count
+   data that passed.
+
+   This works even offline: the app keeps a copy of the login
+   server's public key, so it does not need to ask the server.
+
+3. Damage gets repaired
+
+   If a cheater overwrites or deletes someone's vote or article, the
+   other users' apps notice and put the genuine version back.
+
+4. Old votes cannot be replayed
+
+   Every vote carries a number that goes up each time the person
+   votes. Resending an old vote (to undo someone's newer choice) is
+   rejected, because its number is lower. A vote also cannot be
+   copied from one article to another.
+
+5. When the login runs out
+
+   A login lasts 12 hours. When it runs out, the user is logged out
+   and sees "Your session has expired, please log in again". Votes
+   they made while logged in stay valid. A vote signed after the
+   login expired is rejected.
+
+6. Names and articles
+
+   - A username is only shown if its ID card is genuine. A fake one
+     shows a random name instead.
+   - Articles are signed by the person who uploaded them, so nobody
+     can change their title or swap their content.
+   - Anyone logged in can still upload (to be restricted later).
+
+Note: data from earlier tests was not signed, so it no longer appears.
+
+Tested: 16 checks against the real login server all passed, including
+a cheater writing in someone else's slot, signing with their own key
+in someone else's slot, replaying an old vote, copying a vote to
+another article, faking a username, and tampering with or deleting
+an article.
+
+Important for the demo: the login server must keep the same key
+between restarts (see "How to run" below), otherwise ID cards made
+before a restart can no longer be checked by new users.
+
+How to run:
+   1. Once: cd museum-p2p/server, run: npm run keygen
+      and paste the printed JWT_PRIVATE_KEY=... line into
+      museum-p2p/server/.env (copy .env.example to .env first).
+   2. cd museum-p2p/server, then: npm run dev
+   3. cd museum-p2p, then: npm run dev
+
+How to check it works:
+   Log in as two different users in two browsers and vote: both see
+   the same score. Votes from a guest or a modified app never count.
