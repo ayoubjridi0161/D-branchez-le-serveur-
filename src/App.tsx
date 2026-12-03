@@ -1,11 +1,12 @@
 import { useEffect, useReducer, useState } from 'react'
 import type * as Y from 'yjs'
-import { connect } from './p2p'
-import { catalogOf, leaderboardOf, ranking, submitScore, tally, uploadArticle, vote, votesOf } from './data'
+import { connect, getGuestId } from './p2p'
+import { authenticate, loadSession, logout } from './auth'
+import type { Session } from './types'
+import { catalogOf, displayName, leaderboardOf, profilesOf, randomName, ranking, submitScore, tally, uploadArticle, vote, votesOf } from './data'
 
 type P2P = ReturnType<typeof connect>
 const GAME_ID = 'demo' // ponytail: one leaderboard until a real game exists
-const short = (id: string) => id.slice(0, 8)
 const formatSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
 
 // Re-render whenever a shared Yjs map or text changes (locally, from a peer, or from IndexedDB).
@@ -19,38 +20,99 @@ function useObserve<T>(type: Y.Map<T> | Y.Text) {
 }
 
 export default function App() {
+  // undefined while the saved session loads, null for a guest
+  const [session, setSession] = useState<Session | null | undefined>(undefined)
   const [p2p, setP2p] = useState<P2P | null>(null)
 
   useEffect(() => {
-    const instance = connect('grand-hall')
+    loadSession().then(setSession, (error: unknown) => {
+      console.error('Failed to load session:', error)
+      setSession(null)
+    })
+  }, [])
+
+  // Logged-in users join the network under their account id, guests under a local random id.
+  // Logging in or out reconnects with the new identity.
+  const selfId = session === undefined ? null : (session?.user.id ?? getGuestId())
+  const token = session?.token ?? null
+  useEffect(() => {
+    if (!selfId) return
+    const instance = connect('grand-hall', selfId, token)
     setP2p(instance)
     return () => {
+      setP2p(null)
       void instance.destroy().catch((error: unknown) => {
         console.error('Failed to close P2P connection:', error)
       })
     }
-  }, [])
+  }, [selfId, token])
 
-  if (!p2p) return <main>Connecting...</main>
-  return <Museum p2p={p2p} />
+  if (!p2p || session === undefined) return <main>Connecting...</main>
+  return <Museum p2p={p2p} session={session} setSession={setSession} />
 }
 
-function Museum({ p2p }: { p2p: P2P }) {
+function Museum({ p2p, session, setSession }: { p2p: P2P; session: Session | null; setSession: (s: Session | null) => void }) {
   const [openId, setOpenId] = useState<string | null>(null)
+  const loggedIn = session !== null
 
   return (
     <main style={{ maxWidth: 720, margin: '2rem auto', fontFamily: 'serif' }}>
       <h1>Museum of 2046</h1>
+      <Account session={session} setSession={setSession} />
       <Peers p2p={p2p} />
       {openId ? (
-        <ArticlePage p2p={p2p} id={openId} back={() => setOpenId(null)} />
+        <ArticlePage p2p={p2p} id={openId} back={() => setOpenId(null)} loggedIn={loggedIn} />
       ) : (
         <>
-          <ArticleList p2p={p2p} open={setOpenId} />
-          <Leaderboard p2p={p2p} />
+          <ArticleList p2p={p2p} open={setOpenId} loggedIn={loggedIn} />
+          <Leaderboard p2p={p2p} loggedIn={loggedIn} />
         </>
       )}
     </main>
+  )
+}
+
+function Account({ session, setSession }: { session: Session | null; setSession: (s: Session | null) => void }) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  if (session) {
+    const out = () => logout().then(() => setSession(null), (e: unknown) => console.error('Logout failed:', e))
+    return (
+      <p>
+        Logged in as <b>{session.user.username}</b> <button onClick={out}>Log out</button>
+      </p>
+    )
+  }
+
+  const submit = async (mode: 'login' | 'register') => {
+    setBusy(true)
+    setError('')
+    try {
+      setSession(await authenticate(mode, username.trim(), password))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        void submit('login')
+      }}
+    >
+      Browsing as a guest (<b>{randomName(getGuestId())}</b>).{' '}
+      <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" autoComplete="username" />
+      <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" autoComplete="current-password" />
+      <button type="submit" disabled={busy}>Log in</button>
+      <button type="button" disabled={busy} onClick={() => void submit('register')}>Create account</button>
+      {error && <p role="alert" style={{ color: 'crimson' }}>{error}</p>}
+    </form>
   )
 }
 
@@ -59,6 +121,7 @@ function Peers({ p2p }: { p2p: P2P }) {
   const [pings, setPings] = useState<Record<string, string>>({})
 
   useEffect(() => p2p.onPeersChange(() => setPeers([...p2p.peerUsers])), [p2p])
+  useObserve(profilesOf(p2p.doc))
 
   const ping = (peerId: string) => {
     p2p.room.ping(peerId).then(
@@ -70,12 +133,12 @@ function Peers({ p2p }: { p2p: P2P }) {
   return (
     <section>
       <p>
-        You are <code>{short(p2p.selfId)}</code>. {peers.length} peer(s) connected.
+        You are <b>{displayName(p2p.doc, p2p.selfId)}</b>. {peers.length} peer(s) connected.
       </p>
       <ul>
         {peers.map(([peerId, userId]) => (
           <li key={peerId}>
-            <code>{short(userId)}</code> <button onClick={() => ping(peerId)}>Ping</button> {pings[peerId]}
+            {displayName(p2p.doc, userId)} <button onClick={() => ping(peerId)}>Ping</button> {pings[peerId]}
           </li>
         ))}
       </ul>
@@ -83,9 +146,10 @@ function Peers({ p2p }: { p2p: P2P }) {
   )
 }
 
-function ArticleList({ p2p, open }: { p2p: P2P; open: (id: string) => void }) {
+function ArticleList({ p2p, open, loggedIn }: { p2p: P2P; open: (id: string) => void; loggedIn: boolean }) {
   const catalog = catalogOf(p2p.doc)
   useObserve(catalog)
+  useObserve(profilesOf(p2p.doc))
   const [file, setFile] = useState<File | null>(null)
   const [title, setTitle] = useState('')
   const [summary, setSummary] = useState('')
@@ -114,20 +178,26 @@ function ArticleList({ p2p, open }: { p2p: P2P; open: (id: string) => void }) {
         {[...catalog.values()].map((a) => (
           <li key={a.id}>
             <a href="#" onClick={(e) => { e.preventDefault(); open(a.id) }}>{a.title}</a>
-            {' '}({formatSize(a.size)}){a.summary && <>: {a.summary}</>}
+            {' '}by {displayName(p2p.doc, a.uploaderId)} ({formatSize(a.size)}){a.summary && <>: {a.summary}</>}
           </li>
         ))}
       </ul>
       <h3>Upload an article</h3>
-      <input type="file" key={file ? 'set' : 'empty'} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" />
-      <input value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Summary" />
-      <button onClick={upload} disabled={busy || !file || !title.trim()}>{busy ? 'Uploading...' : 'Upload'}</button>
+      {loggedIn ? (
+        <>
+          <input type="file" key={file ? 'set' : 'empty'} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" />
+          <input value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Summary" />
+          <button onClick={upload} disabled={busy || !file || !title.trim()}>{busy ? 'Uploading...' : 'Upload'}</button>
+        </>
+      ) : (
+        <p>Log in to upload an article.</p>
+      )}
     </section>
   )
 }
 
-function ArticlePage({ p2p, id, back }: { p2p: P2P; id: string; back: () => void }) {
+function ArticlePage({ p2p, id, back, loggedIn }: { p2p: P2P; id: string; back: () => void; loggedIn: boolean }) {
   const catalog = catalogOf(p2p.doc)
   const votes = votesOf(p2p.doc, id)
   useObserve(catalog)
@@ -173,8 +243,8 @@ function ArticlePage({ p2p, id, back }: { p2p: P2P; id: string; back: () => void
       <h2>{article.title}</h2>
       {article.summary && <p>{article.summary}</p>}
       <p>
-        <button onClick={() => cast(1)} style={{ fontWeight: mine === 1 ? 'bold' : undefined }}>Upvote</button>{' '}
-        <button onClick={() => cast(-1)} style={{ fontWeight: mine === -1 ? 'bold' : undefined }}>Downvote</button>{' '}
+        <button onClick={() => cast(1)} disabled={!loggedIn} title={loggedIn ? undefined : 'Log in to vote'} style={{ fontWeight: mine === 1 ? 'bold' : undefined }}>Upvote</button>{' '}
+        <button onClick={() => cast(-1)} disabled={!loggedIn} title={loggedIn ? undefined : 'Log in to vote'} style={{ fontWeight: mine === -1 ? 'bold' : undefined }}>Downvote</button>{' '}
         Score: {tally(votes)} ({votes.size} voter(s))
       </p>
       {error ? (
@@ -196,9 +266,10 @@ function ArticlePage({ p2p, id, back }: { p2p: P2P; id: string; back: () => void
   )
 }
 
-function Leaderboard({ p2p }: { p2p: P2P }) {
+function Leaderboard({ p2p, loggedIn }: { p2p: P2P; loggedIn: boolean }) {
   const board = leaderboardOf(p2p.doc, GAME_ID)
   useObserve(board)
+  useObserve(profilesOf(p2p.doc))
   const [score, setScore] = useState('')
 
   const submit = () => {
@@ -214,12 +285,12 @@ function Leaderboard({ p2p }: { p2p: P2P }) {
       <ol>
         {ranking(board).map((e) => (
           <li key={e.userId}>
-            <code>{short(e.userId)}</code>{e.userId === p2p.selfId && ' (you)'}: {e.value}
+            {displayName(p2p.doc, e.userId)}{e.userId === p2p.selfId && ' (you)'}: {e.value}
           </li>
         ))}
       </ol>
       <input type="number" value={score} onChange={(e) => setScore(e.target.value)} placeholder="Your score" />
-      <button onClick={submit}>Submit score</button>
+      <button onClick={submit} disabled={!loggedIn}>{loggedIn ? 'Submit score' : 'Log in to submit a score'}</button>
     </section>
   )
 }

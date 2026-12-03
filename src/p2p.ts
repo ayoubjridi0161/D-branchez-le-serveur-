@@ -1,16 +1,17 @@
 import * as Y from 'yjs'
 import { IndexeddbPersistence } from 'y-indexeddb'
 import { joinRoom } from '@trystero-p2p/mqtt'
-import { APP_ID, type ArticleIndexEntry, type Hash, type HelloMsg, type UserId } from './types'
+import { APP_ID, type ArticleIndexEntry, type Hash, type HelloMsg, type Jwt, type UserId } from './types'
 import { getChunk, heldAmong, putChunk, sha256 } from './chunks'
+import { profilesOf } from './data'
 
 const ASK_TIMEOUT_MS = 3000
 const CHUNK_TIMEOUT_MS = 15000
 const PARALLEL_DOWNLOADS = 4
 
 // Trystero's peerId changes every session, so we keep our own id across reloads.
-// ponytail: local UUID until login exists, then use the backend user.id (Phase 2).
-export function getStablePeerId(): UserId {
+// Used for guests; logged-in users use their account id instead.
+export function getGuestId(): UserId {
   let id = localStorage.getItem('peerId')
   if (!id) {
     id = crypto.randomUUID()
@@ -19,11 +20,17 @@ export function getStablePeerId(): UserId {
   return id
 }
 
-export function connect(roomId: string) {
-  const selfId = getStablePeerId()
+export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
   const doc = new Y.Doc()
 
   const persistence = new IndexeddbPersistence(`museum-${roomId}`, doc)
+  // Publish our login token so peers can show our username. Waits for the saved data
+  // first, so an old token from a previous session cannot win the merge.
+  if (token) {
+    void persistence.whenSynced.then(() => {
+      if (profilesOf(doc).get(selfId) !== token) profilesOf(doc).set(selfId, token)
+    })
+  }
   const room = joinRoom({ appId: APP_ID }, roomId)
   const updateAction = room.makeAction<Uint8Array>('yjs')
   const stateVectorAction = room.makeAction<Uint8Array>('yjs-sv')
@@ -131,7 +138,7 @@ export function connect(roomId: string) {
     void stateVectorAction.send(Y.encodeStateVector(doc), { target: peerId }).catch((error: unknown) => {
       console.error('Failed to send state vector:', error)
     })
-    void helloAction.send({ userId: selfId, cert: null }, { target: peerId }).catch((error: unknown) => {
+    void helloAction.send({ userId: selfId, token }, { target: peerId }).catch((error: unknown) => {
       console.error('Failed to send hello:', error)
     })
   })

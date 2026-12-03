@@ -39,16 +39,10 @@ export type KnownPeer = {
 }
 
 // ---------- Identity and signed entries (Phase 2) ----------
-
-// What the backend signs at POST /cert.
-export type CertPayload = {
-  userId: UserId
-  publicKey: JsonWebKey // ECDSA P-256 public key
-}
-
-export type Cert = CertPayload & {
-  serverSig: Base64 // server signature over canonical JSON of CertPayload
-}
+// The server (museum-p2p/server) signs an ES256 JWT at login. It carries the user id (sub),
+// the username, and this browser's session public key (cnf.jwk). Peers check it offline with
+// the server's public key from /.well-known/jwks.json, so the token acts as a certificate.
+export type Jwt = string
 
 // What the user signs for a vote or a score.
 export type EntryPayload = {
@@ -59,20 +53,14 @@ export type EntryPayload = {
 }
 
 export type SignedEntry = EntryPayload & {
-  sig: Base64 // user signature over canonical JSON of EntryPayload
-  cert: Cert
+  sig: Base64 // signature with the session private key over canonical JSON of EntryPayload
+  token: Jwt // proves userId owns the key that made sig
 }
 
 // ---------- Chunks (Phase 3) ----------
 // Chunk id = hex SHA-256 of its bytes, so a receiver can check any chunk it gets.
-// IndexedDB 'museum-chunks' / store 'chunks'   key: Hash   value: ArrayBuffer
-// IndexedDB 'identity'                          key: 'self' value: LocalIdentity (Phase 2)
-
-export type LocalIdentity = {
-  userId: UserId
-  keyPair: CryptoKeyPair // private key non-extractable, IndexedDB stores CryptoKey natively
-  cert: Cert | null
-}
+// IndexedDB 'museum' / store 'chunks'    key: Hash       value: ArrayBuffer
+// IndexedDB 'museum' / store 'session'   key: 'current'  value: Session
 
 // ---------- Peer messages over Trystero ----------
 // room.makeAction<Uint8Array>('yjs')                                  Yjs update
@@ -82,12 +70,37 @@ export type LocalIdentity = {
 // room.makeAction<Hash, ArrayBuffer>('get', { kind: 'request' })      one chunk's bytes
 
 export type HelloMsg = {
-  userId: UserId
-  cert: Cert | null
+  userId: UserId // backend user id when logged in, otherwise a random id kept by this browser
+  token: Jwt | null // null for guests
 }
 
-// ---------- Backend API (Express + JWT) ----------
+// ---------- Backend API (museum-p2p/server) ----------
+// POST /api/auth/register | /api/auth/login  AuthRequest -> AuthResponse (409 taken, 401 wrong password)
+// GET  /api/auth/me                          Bearer token -> { user, token: { exp, sessionKey } }
+// GET  /.well-known/jwks.json                -> { keys: [server public key] }
 
-export type CertRequest = {
-  publicKey: JsonWebKey
-} // POST /cert -> Cert
+export type SessionKey = { kty: 'EC'; crv: 'P-256'; x: string; y: string } // public half only
+
+export type AuthRequest = {
+  username: string
+  password: string
+  sessionKey: SessionKey
+}
+
+export type AuthUser = {
+  id: UserId
+  username: string
+  createdAt: number
+}
+
+export type AuthResponse = {
+  user: AuthUser
+  token: Jwt
+  expiresAt: number // ms
+}
+
+// Kept in IndexedDB so a reload stays logged in. The private key is non-extractable:
+// IndexedDB can store it, but no script can read its bytes.
+export type Session = AuthResponse & {
+  keys: CryptoKeyPair
+}
