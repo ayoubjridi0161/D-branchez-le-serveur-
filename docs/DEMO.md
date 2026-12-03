@@ -1,6 +1,6 @@
 # Demo script
 
-About 8 minutes. Rehearse with 4 browser profiles: **A**, **B**, **C**, **D**. Use real profiles (or different browsers), not tabs of one profile, because each profile is one device with its own storage.
+About 10 minutes. Rehearse with 4 browser profiles: **A**, **B**, **C**, **D**. Use real profiles (or different browsers), not tabs of one profile, because each profile is one device with its own storage.
 
 ## Before the demo
 
@@ -11,13 +11,24 @@ About 8 minutes. Rehearse with 4 browser profiles: **A**, **B**, **C**, **D**. U
 5. **Have files ready on A:** one image and one PDF of a few MB.
 6. **Check the peer list.** Every profile should list the 3 others by username. If one is missing, reload it: the public MQTT brokers sometimes need a few seconds.
 
-## 1. Live shared data (votes)
+## 1. The game: fix an article together
 
-1. A uploads the image with a title, and the article appears on B, C and D within a second.
-2. B and C open it and upvote. The score updates on all four screens.
+1. On A, under **New game article**, enter a title such as `History mistakes`, the text `The Moon landing was in 1970. The Eiffel Tower is in Rome.`, and two missions:
+   - "Fix the date", rules `+ 1969` and `- 1970`;
+   - "Fix the city", rules `+ in Paris` and `- Rome`.
+2. The article appears on B, C and D within a second. B and C open it.
+3. B changes `1970` to `1969`. Every screen shows the new text, and the first mission shows "completed by bob". Only B gets the "Mission completed" message.
+4. C changes `Rome` to `Paris` at the same time as someone else types. Both changes are kept.
+5. The **Progress** board shows bob 1, carol 1 on every screen, including after a reload.
+6. **Point to make:** the text is shared and merged like a Google Doc, but with no server. A mission is checked automatically by the player's own browser, and the signed "completed" record is sent to every peer.
+
+## 2. Live shared data (votes)
+
+1. In the **Media library**, A uploads the image with a title, and it appears on B, C and D within a second.
+2. B and C open it and upvote. The vote count updates on all four screens.
 3. **Point to make:** no server stores the articles or the votes. Every browser holds a copy and they sync directly with each other.
 
-## 2. A modified client cannot change someone else's vote
+## 3. A modified client cannot change someone else's vote
 
 1. On D, open the article that B and C voted on, then open the browser console (F12) and paste this. It overwrites another user's vote while keeping their old signature, which is what a modified client would do:
 
@@ -28,26 +39,26 @@ About 8 minutes. Rehearse with 4 browser profiles: **A**, **B**, **C**, **D**. U
    votes.set(victim, { ...entry, value: -entry.value, counter: entry.counter + 100 })
    ```
 
-2. The score does not change on any screen, and each console shows `Rejected an invalid value`. Run `votes.get(victim).value` on D: the genuine vote is back, because the other peers restored it.
+2. The vote count does not change on any screen, and each console shows `Rejected an invalid value`. Run `votes.get(victim).value` on D: the genuine vote is back, because the other peers restored it.
 3. **Point to make:** every vote is signed with a key that never leaves its owner's browser. Every peer checks the signature itself, even when the owner is offline.
 
-## 3. Articles travel as verified pieces
+## 4. Files travel as verified pieces
 
 1. A uploads the PDF.
 2. B opens it and shows "Collecting parts from peers: n / m", then the PDF.
 3. **Point to make:** the file is cut into 256 KB pieces, each named by its SHA-256 hash. B checks every piece it receives and rejects a damaged or tampered one, then fetches it from someone else.
 
-## 4. The article survives its uploader going offline
+## 5. A file survives its uploader going offline
 
 1. Wait about 10 seconds after the upload. On C, open the PDF, then **Storage details > Check copies**. Each piece shows 3 or more copies online.
 2. Close A completely.
 3. D opens the PDF. It loads from B and C.
 4. **Point to make:** every device runs the same calculation and agrees, with no coordinator, on which 3 devices keep each piece. They fetch it in the background.
 
-## 5. Offline and storage (optional, if time allows)
+## 6. Offline and storage (optional, if time allows)
 
-1. On B, switch the network off (DevTools > Network > Offline) and reload. The articles, votes and PDF are still there.
-2. **Storage details** shows how much this device stores out of 200 MB. When full, the least recently used pieces are removed first, never the ones the device is responsible for.
+1. On B, switch the network off (DevTools > Network > Offline) and reload. The game articles, progress, votes and PDF are still there.
+2. **Storage details** shows how much this device stores out of 200 MB of files. When full, the least recently used pieces are removed first, never the ones the device is responsible for.
 
 ## If something goes wrong
 

@@ -1,14 +1,16 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import * as Y from 'yjs'
 import { connect, getDeviceId } from './p2p'
-import { authenticate, loadSession, logout } from './auth'
-import { REPLICATION_FACTOR, STORAGE_CAP_BYTES, type Session, type SignedArticle } from './types'
+import { authenticate, checkServer, loadSession, logout } from './auth'
+import { REPLICATION_FACTOR, STORAGE_CAP_BYTES, type Mission, type Session, type SignedArticle } from './types'
 import { storageUsed } from './chunks'
-import { catalogView, displayName, leaderboardView, profilesView, randomName, ranking, tally, uploadArticle, vote, votesView } from './data'
-import { knownVersion, pullScores, submitScore } from './scores'
+import { catalogView, displayName, profilesView, randomName, tally, uploadArticle, vote, votesView } from './data'
+import {
+  applyTextEdit, completionsOf, createGameArticle, gameArticlesView, gameTextOf, missionPasses, parseRules, progressBoard, progressView, watchMissions,
+} from './game'
 import type { VerifiedMap } from './verified-map'
 
 type P2P = ReturnType<typeof connect>
-const GAME_ID = 'demo' // ponytail: one leaderboard until a real game exists
 const formatSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
 
 // Re-render whenever the verified values of a shared map change. Returns only verified values.
@@ -71,7 +73,8 @@ export default function App() {
 type Props = { p2p: P2P; session: Session | null }
 
 function Museum({ p2p, session, setSession, notice }: Props & { setSession: (s: Session | null) => void; notice: string }) {
-  const [openId, setOpenId] = useState<string | null>(null)
+  const [openId, setOpenId] = useState<string | null>(null) // uploaded file
+  const [gameId, setGameId] = useState<string | null>(null) // game article
 
   return (
     <main style={{ maxWidth: 720, margin: '2rem auto', fontFamily: 'serif' }}>
@@ -79,12 +82,16 @@ function Museum({ p2p, session, setSession, notice }: Props & { setSession: (s: 
       <StorageWarning />
       <Account session={session} setSession={setSession} notice={notice} />
       <Peers p2p={p2p} />
-      {openId ? (
+      {gameId ? (
+        <GamePage p2p={p2p} session={session} id={gameId} back={() => setGameId(null)} />
+      ) : openId ? (
         <ArticlePage p2p={p2p} session={session} id={openId} back={() => setOpenId(null)} />
       ) : (
         <>
+          <GameList p2p={p2p} open={setGameId} />
+          <ProgressBoard p2p={p2p} />
+          {session && <NewGameArticle p2p={p2p} session={session} />}
           <ArticleList p2p={p2p} session={session} open={setOpenId} />
-          <Leaderboard p2p={p2p} session={session} />
         </>
       )}
     </main>
@@ -129,7 +136,7 @@ function Account({ session, setSession, notice }: { session: Session | null; set
     const out = () => logout().then(() => setSession(null), (e: unknown) => console.error('Logout failed:', e))
     return (
       <p>
-        Logged in as <b>{session.user.username}</b> <button onClick={out}>Log out</button>
+        Logged in as <b>{session.user.username}</b> <button onClick={out}>Log out</button> <ServerCheck />
       </p>
     )
   }
@@ -157,9 +164,25 @@ function Account({ session, setSession, notice }: { session: Session | null; set
       <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" autoComplete="username" />
       <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" autoComplete="current-password" />
       <button type="submit" disabled={busy}>Log in</button>
-      <button type="button" disabled={busy} onClick={() => void submit('register')}>Create account</button>
+      <button type="button" disabled={busy} onClick={() => void submit('register')}>Create account</button> <ServerCheck />
       {(error || notice) && <p role="alert" style={{ color: 'crimson' }}>{error || notice}</p>}
     </form>
+  )
+}
+
+function ServerCheck() {
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const test = () => {
+    setBusy(true)
+    setResult(null)
+    void checkServer().then(setResult).finally(() => setBusy(false))
+  }
+  return (
+    <>
+      <button type="button" onClick={test} disabled={busy}>{busy ? 'Testing...' : 'Test server connection'}</button>{' '}
+      {result && <span role="status" style={{ color: result.ok ? 'green' : 'crimson' }}>{result.ok ? '✓' : '✗'} {result.message}</span>}
+    </>
   )
 }
 
@@ -219,7 +242,7 @@ function ArticleList({ p2p, session, open }: Props & { open: (id: string) => voi
 
   return (
     <section>
-      <h2>Articles</h2>
+      <h2>Media library</h2>
       <ul>
         {[...catalog.values()].sort((a, b) => b.uploadedAt - a.uploadedAt).map((a) => (
           <li key={a.id}>
@@ -390,57 +413,217 @@ function StoragePanel({ p2p, article }: { p2p: P2P; article: SignedArticle }) {
   )
 }
 
-function Leaderboard({ p2p, session }: Props) {
-  const board = useVerified(leaderboardView(p2p.doc, GAME_ID))
+// ---------- Game: shared articles with missions ----------
+
+function useYText(text: Y.Text) {
+  return useSyncExternalStore(
+    (fn) => {
+      text.observe(fn)
+      return () => text.unobserve(fn)
+    },
+    () => text.toString(),
+  )
+}
+
+function GameList({ p2p, open }: { p2p: P2P; open: (id: string) => void }) {
+  const articles = useVerified(gameArticlesView(p2p.doc))
+  useVerified(progressView(p2p.doc))
+  const list = [...articles.values()].sort((a, b) => a.createdAt - b.createdAt)
+
+  return (
+    <section>
+      <h2>Articles to fix</h2>
+      {list.length === 0 && <p>No game articles yet.</p>}
+      <ul>
+        {list.map((a) => {
+          const solved = a.missions.filter((m) => completionsOf(p2p.doc, m.id).length).length
+          return (
+            <li key={a.id}>
+              <a href="#" onClick={(e) => { e.preventDefault(); open(a.id) }}>{a.title}</a> ({solved} / {a.missions.length} missions solved)
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+function ProgressBoard({ p2p }: { p2p: P2P }) {
+  useVerified(gameArticlesView(p2p.doc))
+  useVerified(progressView(p2p.doc))
   useVerified(profilesView(p2p.doc))
-  const [score, setScore] = useState('')
-  const [message, setMessage] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [version, setVersion] = useState(knownVersion(p2p.doc, GAME_ID))
+  const board = progressBoard(p2p.doc)
 
-  // Catch up with the server's latest version now and every 30 s. Offline, peers' copies still show.
+  return (
+    <section>
+      <h2>Progress</h2>
+      {board.length === 0 ? (
+        <p>No mission completed yet.</p>
+      ) : (
+        <ol>
+          {board.map((row) => (
+            <li key={row.userId}>
+              {displayName(p2p.doc, row.userId)}{row.userId === p2p.selfId && ' (you)'}: {row.done} mission(s)
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  )
+}
+
+function GamePage({ p2p, session, id, back }: Props & { id: string; back: () => void }) {
+  const article = useVerified(gameArticlesView(p2p.doc)).get(id)
+  useVerified(progressView(p2p.doc))
+  useVerified(profilesView(p2p.doc))
+  const text = gameTextOf(p2p.doc, id)
+  const current = useYText(text)
+  const [notice, setNotice] = useState('')
+
+  // Credit this player when their own edit solves a mission; the record is sent to all peers.
   useEffect(() => {
-    const sync = () =>
-      pullScores(p2p.doc, GAME_ID).then(
-        (latest) => setVersion(latest.version),
-        () => setVersion(knownVersion(p2p.doc, GAME_ID)),
-      )
-    void sync()
-    const timer = setInterval(sync, 30_000)
-    return () => clearInterval(timer)
-  }, [p2p])
+    if (!article) return
+    return watchMissions(p2p.doc, article, session, (m) => setNotice(`Mission complete: ${m.title}`))
+  }, [p2p, article, session])
 
-  const submit = async () => {
-    const n = Number(score)
-    if (!session || score.trim() === '' || !Number.isFinite(n)) return
+  if (!article) return <p>Article not found. <button onClick={back}>Back</button></p>
+
+  return (
+    <article>
+      <button onClick={back}>Back</button>
+      <h2>{article.title}</h2>
+      <p>by {displayName(p2p.doc, article.authorId)}</p>
+      {notice && <p role="status" style={{ background: '#e7f7e7', padding: '0.5rem' }}>{notice}</p>}
+      <h3>Missions</h3>
+      <ul>
+        {article.missions.map((m) => (
+          <MissionItem key={m.id} p2p={p2p} mission={m} passing={missionPasses(m, current)} />
+        ))}
+      </ul>
+      <h3>Article</h3>
+      {session ? (
+        <SharedTextEditor text={text} />
+      ) : (
+        <>
+          <p>Log in to edit this article.</p>
+          <p style={{ whiteSpace: 'pre-wrap', border: '1px solid #ccc', padding: '0.5rem' }}>{current}</p>
+        </>
+      )}
+    </article>
+  )
+}
+
+function MissionItem({ p2p, mission, passing }: { p2p: P2P; mission: Mission; passing: boolean }) {
+  const done = completionsOf(p2p.doc, mission.id)
+  return (
+    <li>
+      <b>{mission.title}</b> {passing ? '(solved in the text)' : '(not solved yet)'}
+      <br />
+      {mission.description}
+      {done.length > 0 && (
+        <>
+          <br />
+          Completed by: {done.map((c) => displayName(p2p.doc, c.userId) + (c.userId === p2p.selfId ? ' (you)' : '')).join(', ')}
+        </>
+      )}
+    </li>
+  )
+}
+
+// A textarea bound to the shared text. Each keystroke becomes a small change merged with other
+// players' edits; remote edits update the box without moving this player's cursor.
+function SharedTextEditor({ text }: { text: Y.Text }) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const selection = useRef<[Y.RelativePosition, Y.RelativePosition] | null>(null)
+
+  useEffect(() => {
+    const el = ref.current!
+    el.value = text.toString()
+    const remember = () => {
+      selection.current = [Y.createRelativePositionFromTypeIndex(text, el.selectionStart), Y.createRelativePositionFromTypeIndex(text, el.selectionEnd)]
+    }
+    const observer = (_event: Y.YTextEvent, tx: Y.Transaction) => {
+      if (tx.local && el.value === text.toString()) return // our own keystroke, already shown
+      el.value = text.toString()
+      const sel = selection.current
+      if (sel && document.activeElement === el) {
+        const a = Y.createAbsolutePositionFromRelativePosition(sel[0], text.doc!)
+        const b = Y.createAbsolutePositionFromRelativePosition(sel[1], text.doc!)
+        if (a && b) el.setSelectionRange(a.index, b.index)
+      }
+    }
+    text.observe(observer)
+    for (const type of ['select', 'keyup', 'click']) el.addEventListener(type, remember)
+    return () => {
+      text.unobserve(observer)
+      for (const type of ['select', 'keyup', 'click']) el.removeEventListener(type, remember)
+    }
+  }, [text])
+
+  return (
+    <textarea
+      ref={ref}
+      rows={16}
+      style={{ width: '100%', fontFamily: 'monospace' }}
+      onInput={(e) => applyTextEdit(text, e.currentTarget.value)}
+    />
+  )
+}
+
+type MissionDraft = { title: string; description: string; rules: string }
+const emptyMission = (): MissionDraft => ({ title: '', description: '', rules: '' })
+
+function NewGameArticle({ p2p, session }: { p2p: P2P; session: Session }) {
+  const [title, setTitle] = useState('')
+  const [text, setText] = useState('')
+  const [missions, setMissions] = useState<MissionDraft[]>([emptyMission()])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const setMission = (i: number, patch: Partial<MissionDraft>) => setMissions((ms) => ms.map((m, j) => (j === i ? { ...m, ...patch } : m)))
+
+  const create = async () => {
+    setError('')
+    const parsed = missions.map((m) => ({ title: m.title.trim(), description: m.description.trim(), rules: parseRules(m.rules) }))
+    if (!title.trim() || !text.trim()) return setError('Give the article a title and a text.')
+    if (parsed.some((m) => !m.title || !m.rules.length)) return setError('Each mission needs a title and at least one rule.')
     setBusy(true)
-    setMessage('')
     try {
-      const result = await submitScore(p2p.doc, session, GAME_ID, n)
-      setMessage(result === 'saved' ? 'Score saved.' : 'Not better than your best score.')
-      setScore('')
+      await createGameArticle(p2p.doc, session, title.trim(), text, parsed)
+      setTitle('')
+      setText('')
+      setMissions([emptyMission()])
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : String(e))
+      setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setVersion(knownVersion(p2p.doc, GAME_ID))
       setBusy(false)
     }
   }
 
   return (
-    <section>
-      <h2>Leaderboard</h2>
-      <p>{version === undefined ? 'Not synced with the server yet (showing the copy shared by peers).' : `Version ${version}`}</p>
-      <ol>
-        {ranking(board.values()).map((e) => (
-          <li key={e.userId}>
-            {displayName(p2p.doc, e.userId)}{e.userId === p2p.selfId && ' (you)'}: {e.value}
-          </li>
-        ))}
-      </ol>
-      <input type="number" value={score} onChange={(e) => setScore(e.target.value)} placeholder="Your score" />
-      <button onClick={() => void submit()} disabled={!session || busy}>{session ? 'Submit score' : 'Log in to submit a score'}</button>
-      {message && <p role="status">{message}</p>}
-    </section>
+    <details>
+      <summary>Write a game article</summary>
+      <p><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" style={{ width: '100%' }} /></p>
+      <p><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Starting text (Markdown), with the mistakes to fix" rows={8} style={{ width: '100%' }} /></p>
+      {missions.map((m, i) => (
+        <fieldset key={i}>
+          <legend>Mission {i + 1}</legend>
+          <input value={m.title} onChange={(e) => setMission(i, { title: e.target.value })} placeholder="Mission title" style={{ width: '100%' }} />
+          <input value={m.description} onChange={(e) => setMission(i, { description: e.target.value })} placeholder="What players must do" style={{ width: '100%' }} />
+          <textarea
+            value={m.rules}
+            onChange={(e) => setMission(i, { rules: e.target.value })}
+            placeholder={'One rule per line:\n+ text that must appear\n- text that must disappear'}
+            rows={3}
+            style={{ width: '100%', fontFamily: 'monospace' }}
+          />
+        </fieldset>
+      ))}
+      <p>
+        <button onClick={() => setMissions((ms) => [...ms, emptyMission()])}>Add a mission</button>{' '}
+        <button onClick={() => void create()} disabled={busy}>Publish article</button>
+      </p>
+      {error && <p role="alert" style={{ color: 'crimson' }}>{error}</p>}
+    </details>
   )
 }

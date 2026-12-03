@@ -17,7 +17,9 @@ export type Base64 = string
 // ---------- Yjs document (Phase 1) ----------
 // doc.getMap<SignedArticle>('catalog')           key: article id
 // doc.getMap<SignedEntry>('votes:<articleId>')    key: userId
-// doc.getMap<SignedEntry>('leaderboard:<gameId>') key: userId
+// doc.getMap<SignedGameArticle>('gameArticles')  key: article id (title + missions, signed by the author)
+// doc.getText('gameText:<articleId>')             the article text everyone edits together (Markdown)
+// doc.getMap<SignedCompletion>('progress')        key: '<missionId>/<userId>'
 // doc.getMap<Jwt>('profiles')                     key: userId, value: that user's login token (gives the username)
 // Every peer verifies these values itself and ignores invalid ones (verify.ts, verified-map.ts).
 // doc.getMap<KnownPeer>('knownPeers')             key: device id (Phase 5)
@@ -43,6 +45,46 @@ export type SignedArticle = ArticleIndexEntry & {
 
 // One entry per browser (device), not per account: chunks live in a browser's storage,
 // and a guest who logs in must stay the same storage node.
+// ---------- Game (shared articles with missions) ----------
+// A mission is done when every rule holds on the shared article text. Matching ignores case
+// and extra spaces.
+export type MissionRule = { type: 'contains' | 'notContains'; text: string }
+
+export type Mission = {
+  id: string
+  title: string
+  description: string // what to do, shown to players (the rules themselves are not shown)
+  rules: MissionRule[]
+}
+
+// Title and missions are signed by the author and never change. The text itself is a
+// shared Y.Text ('gameText:<id>') that every logged-in player edits.
+export type GameArticle = {
+  id: string
+  title: string
+  authorId: UserId
+  createdAt: number
+  missions: Mission[]
+}
+
+export type SignedGameArticle = GameArticle & {
+  sig: Base64 // over ['gameArticle', id, title, authorId, createdAt, missions]
+  token: Jwt
+}
+
+// Written by the player whose own edit made a mission pass. Never changes once written.
+export type Completion = {
+  userId: UserId
+  missionId: string
+  articleId: string
+  ts: number
+}
+
+export type SignedCompletion = Completion & {
+  sig: Base64 // over ['completion', userId, missionId, articleId, ts]
+  token: Jwt
+}
+
 export type KnownPeer = {
   peerId: string // device id
   lastSeen: number

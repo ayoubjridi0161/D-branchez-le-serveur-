@@ -20,13 +20,10 @@ function view<T>(doc: Y.Doc, name: string, check: (key: string, value: T) => Pro
 }
 
 const isVote = (v: number) => v === -1 || v === 0 || v === 1
-const isScore = (v: number) => Number.isFinite(v)
 
 export const catalogView = (doc: Y.Doc) => view<SignedArticle>(doc, 'catalog', verifyArticle, () => false) // articles never change
 export const votesView = (doc: Y.Doc, articleId: string) =>
   view<SignedEntry>(doc, `votes:${articleId}`, (k, e) => verifyEntry(`votes:${articleId}`, k, e, isVote), newerEntry)
-export const leaderboardView = (doc: Y.Doc, gameId: string) =>
-  view<SignedEntry>(doc, `leaderboard:${gameId}`, (k, e) => verifyEntry(`leaderboard:${gameId}`, k, e, isScore), newerEntry)
 export const profilesView = (doc: Y.Doc) => view<Jwt>(doc, 'profiles', verifyProfile, newerToken)
 
 // ---------- Names ----------
@@ -83,7 +80,4 @@ export function vote(doc: Y.Doc, session: Session, articleId: string, value: -1 
   return writeEntry(doc, `votes:${articleId}`, current, session, value)
 }
 
-// Scores go through the server's version manager: see scores.ts.
-
 export const tally = (entries: Iterable<SignedEntry>) => [...entries].reduce((sum, e) => sum + e.value, 0)
-export const ranking = (entries: Iterable<SignedEntry>) => [...entries].sort((a, b) => b.value - a.value)

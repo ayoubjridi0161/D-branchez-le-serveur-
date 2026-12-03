@@ -344,3 +344,293 @@ How to run:
 How to check it works:
    Log in as two different users in two browsers and vote: both see
    the same score. Votes from a guest or a modified app never count.
+------------------------------------------------------------
+Dec 3, 2026 - Phase 5: Every article is kept by 3 devices
+------------------------------------------------------------
+
+Before, an article's pieces were only kept by the person who uploaded
+it and by people who had opened it. If they all went offline, nobody
+could read it. Now the app makes sure every piece is stored on 3
+different devices, automatically.
+(files: museum-p2p/src/replication.ts, museum-p2p/src/p2p.ts,
+museum-p2p/src/chunks.ts, museum-p2p/src/App.tsx)
+
+1. A list of devices
+
+   Each browser now announces itself in the shared data ("this device
+   was here"). A device counts for 7 days after it was last seen, so
+   pieces do not move around every time someone closes a tab.
+   Storage is organised per device (per browser), not per account,
+   because the pieces live inside the browser.
+
+2. Everyone agrees on who keeps what, without a boss
+
+   For each piece, every app runs the same calculation on the list of
+   devices and gets the same answer: "these 3 devices keep this
+   piece". Nobody has to coordinate or decide.
+
+3. A background check every 45 seconds
+   (and a few seconds after someone joins, leaves, or a new article
+   appears)
+
+   Each device:
+   - downloads the pieces it is responsible for but does not have yet,
+   - frees space by deleting pieces it is not responsible for, but
+     ONLY when all 3 responsible devices are online and confirm they
+     have the piece. This makes it impossible to delete the last copy.
+   - The person who uploaded an article always keeps all of its pieces.
+
+   Note: this means people who opened an article may later lose their
+   offline copy of the parts they are not responsible for, once those
+   are safely stored elsewhere.
+
+4. A "Storage details" panel on each article page
+
+   For the demo: shows, for each piece, how many copies are online
+   right now, how many of its 3 responsible devices have it, and
+   whether this device is responsible for it. Two buttons: "Check
+   copies" and "Rebalance now" (runs the background check
+   immediately).
+
+Tested: with 4 users, A uploads a 10-piece file. Within seconds every
+piece is on its 3 responsible devices. D opens the article, then frees
+the pieces it is not responsible for, and every piece still has at
+least 3 copies. A goes offline, and D can still open the article,
+served by B and C. All earlier security checks still pass.
+
+Known limit: the device list is not signed, so a cheater could add
+fake devices. That only reduces the number of extra copies; it can
+never delete the last copy, because pieces are only freed when every
+responsible device has confirmed it holds them.
+
+How to check it works (4 browser profiles, all logged in):
+   1. A uploads an image. Wait about 10 seconds.
+   2. On another browser, open the article > Storage details >
+      "Check copies": each piece should show 3 or more copies.
+   3. Close A. On D, open the article: it still opens.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - A 200 MB storage limit per device
+------------------------------------------------------------
+
+Each browser now keeps at most 200 MB of article pieces, so the app
+can never fill up someone's computer.
+(files: museum-p2p/src/chunks.ts, museum-p2p/src/idb.ts,
+museum-p2p/src/replication.ts, museum-p2p/src/p2p.ts, museum-p2p/src/App.tsx)
+
+1. What gets removed when space is needed
+
+   The app remembers when each piece was last used. When a new piece
+   needs room, it removes the pieces that were used longest ago,
+   and only as many as needed.
+
+   It NEVER removes:
+   - pieces this device is responsible for keeping (one of the 3
+     copies, see Phase 5),
+   - pieces of articles uploaded from this device.
+
+2. When the device is full of pieces it must keep
+
+   - Opening an article still works: it is shown from memory, just not
+     kept afterwards.
+   - The device stops taking new pieces to look after, instead of going
+     over the limit (that copy is missing until space frees up).
+   - An upload that does not fit is refused with the message "Not
+     enough storage space: each device keeps at most 200 MB of
+     articles". Nothing is removed for a refused upload.
+
+3. "Storage details" panel
+
+   Now also shows how much this device stores out of 200 MB.
+
+4. Existing data
+
+   Pieces saved before this change are counted automatically the
+   first time the new version opens.
+
+Tested (with the limit lowered to 1 MB for the test): the oldest
+pieces go first and only as many as needed; protected pieces and own
+uploads are never removed; storage never goes over the limit; a too
+large upload is refused without removing anything; old saved data is
+counted correctly. The Phase 2 and Phase 5 tests still pass.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - Phase 6: Final protections, demo and report
+------------------------------------------------------------
+
+1. Warning when the computer runs out of space (file: museum-p2p/src/App.tsx)
+
+   Separately from the museum's own 200 MB limit, the app now checks
+   how much space the browser has left. When it gets low, a yellow
+   banner says so. The app also asks the browser not to erase the
+   museum's saved data by itself when the disk fills up.
+
+2. Nobody can flood another user with requests (file: museum-p2p/src/p2p.ts)
+
+   Each user can download at most 100 pieces (about 25 MB) every 10
+   seconds from another user. Requests over that are refused. The
+   downloader then waits a little and tries again, so a large article
+   still arrives, just more slowly. Malformed requests are refused.
+
+   Tested (with the limit lowered for the test): the sender refused
+   the extra requests, and the receiver still got the whole file,
+   intact.
+
+3. Demo script (file: museum-p2p/docs/DEMO.md)
+
+   A step-by-step script for the presentation with 4 browsers: live
+   votes, a cheating attempt that gets rejected, an article travelling
+   as checked pieces, and the article still opening after its uploader
+   goes offline. Includes what to check before starting and what to do
+   if something goes wrong.
+
+   For the cheating step, the shared data can now be reached from the
+   browser's developer console. This is harmless: anyone can already
+   change their own copy of the app, and every user checks what they
+   receive.
+
+   The original plan had a step about two people editing the same
+   article at once. It was removed, since articles can no longer be
+   edited.
+
+4. "Known limits" section for the report (file: museum-p2p/docs/KNOWN-LIMITS.md)
+
+   An honest list of what the system does not guarantee: articles are
+   unavailable if all their keepers are offline; a cheater can lie
+   about their own score; new logins need the login server; one person
+   can create several accounts; anyone logged in can upload; all
+   shared data is public; and a few smaller technical limits.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - The server now decides the latest leaderboard version
+------------------------------------------------------------
+
+Problem: some users saw different scores, because updates sent
+directly between users did not always reach everyone.
+
+Now the login server also keeps track of a version number for each
+leaderboard, like a ticket counter.
+(files: museum-p2p/server/src/routes/scores.js, museum-p2p/server/src/db.js,
+museum-p2p/src/scores.ts, museum-p2p/src/App.tsx)
+
+1. Before saving a score
+
+   - The app asks the server: "what is the latest version, and what
+     are the scores in it?" and updates its own leaderboard with them.
+   - Only then does it send the new score, saying "this is based on
+     version N".
+   - If someone else saved a score in the meantime, the server answers
+     "you are behind". The app updates again and retries on its own.
+   - When the score is accepted, the version goes up by one, and the
+     new score is also shared directly with the other users.
+
+2. The server checks every score
+
+   It only accepts a score if it is the sender's own, carries their
+   genuine signature, and beats their previous best. Two scores sent
+   at the exact same moment are handled one after the other.
+
+3. Everyone catches up
+
+   The leaderboard asks the server for the latest version every 30
+   seconds, so a user who missed updates from other users still ends
+   up with the same leaderboard as everyone else. It shows "Version N".
+
+4. Messages
+
+   After submitting: "Score saved." or "Not better than your best
+   score." If the server cannot be reached: "Cannot reach the server:
+   scores need it to be saved". Saving a score now needs the server
+   to be online; seeing the leaderboard does not.
+
+Tested: 4 new server tests (13 in total) pass. With two users whose
+direct connection was cut, both saved scores, including at the same
+moment, and both ended up with the identical leaderboard and version.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - New concept: a game where players fix articles
+------------------------------------------------------------
+
+What changed for players
+
+1. Game articles
+
+   A logged-in user can now write a game article: a title, a starting
+   text, and one or more missions. Each mission has a short goal
+   ("Fix the date") and simple rules the text must meet, written one
+   per line:
+     + 1969      the text must contain "1969"
+     - 1970      the text must NOT contain "1970"
+   Upper or lower case and extra spaces don't matter. An article whose
+   starting text already meets a mission is refused, so every mission
+   needs real work.
+
+2. Everyone edits the same text
+
+   Opening a game article shows its text in an editor shared by all
+   players, like a Google Doc but without a server. Changes appear on
+   everyone's screen as they type, and two people typing at the same
+   time both keep their changes. Visitors who are not logged in can
+   read the text but not edit it.
+
+3. Missions are checked automatically
+
+   After each change, the player's browser checks the missions. When
+   a player's own change makes a mission pass, that player gets
+   "Mission completed", and a signed record (who, which mission,
+   when) is sent to every other player. A mission is credited once
+   per player. Someone else's change does not earn you the mission.
+
+4. Progress board
+
+   The home page shows who has completed the most missions. Fake or
+   altered records are ignored by every browser, like fake votes.
+
+5. The Media library stays
+
+   The earlier uploaded files (images, PDFs) are still there, now
+   under the name "Media library".
+
+Other changes
+
+- Removed the leaderboard and the server's score version manager.
+  The server is back to handling logins only. The old code can still
+  be recovered from the project history if needed.
+- Missed updates repair themselves: every 30 seconds each browser
+  tells the others what it already has, and they send back anything
+  it missed. This fixes the "some data is not synced" problem without
+  any server or leader.
+- The known-limits report and the demo script were updated for the
+  game.
+
+Tested: two players on live-synced copies. The article and its text
+arrived on both sides; only the player whose change solved a mission
+was credited; simultaneous changes merged; a mission broken and fixed
+again credited the fixer; the progress board was identical on both
+sides; fake completions and changed mission rules were rejected.
+The app builds without errors and the 9 server tests pass.
+
+
+------------------------------------------------------------
+Dec 3, 2026 - "Test server connection" button
+------------------------------------------------------------
+
+Next to the login form (and next to "Log out" once logged in) there
+is now a "Test server connection" button. It asks the login server
+"are you there?" and shows the answer in green or red:
+
+- Connected, with how long the answer took.
+- Server not running, wrong address, or no network.
+- Server is running but refuses this page: the page's address must be
+  added to CORS_ORIGINS in the server's settings file (server/.env).
+  This is a common cause when the app is opened from a different
+  address or port than the server expects.
+- Server is up but its database is not answering.
+- No answer after 10 seconds (a free hosted server may be asleep;
+  press the button again after it wakes up).
+
+Tested with the server stopped and running.

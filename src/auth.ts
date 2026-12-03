@@ -4,6 +4,29 @@ import type { AuthRequest, AuthResponse, Session } from './types'
 // Set VITE_API_URL in museum-p2p/.env for a deployed server.
 export const API_URL: string = import.meta.env.VITE_API_URL ?? 'http://localhost:8787'
 
+// Calls the server's /health and explains the result in plain words.
+export async function checkServer(): Promise<{ ok: boolean; message: string }> {
+  const started = performance.now()
+  const timeout = AbortSignal.timeout(10_000) // free hosting can take a few seconds to wake up
+  try {
+    const res = await fetch(`${API_URL}/health`, { signal: timeout, cache: 'no-store' })
+    const ms = Math.round(performance.now() - started)
+    if (res.ok) return { ok: true, message: `Connected to ${API_URL} (${ms} ms)` }
+    if (res.status === 503) return { ok: false, message: `Server at ${API_URL} is up, but its database is not answering` }
+    return { ok: false, message: `Server at ${API_URL} answered with error ${res.status}` }
+  } catch (e) {
+    if (timeout.aborted) return { ok: false, message: `No answer from ${API_URL} after 10 s (server asleep or overloaded?)` }
+    // A plain fetch fails the same way for "offline" and "CORS refused". An opaque request
+    // ignores CORS, so if it gets through, the server is up but does not allow this page.
+    try {
+      await fetch(`${API_URL}/health`, { mode: 'no-cors', cache: 'no-store' })
+      return { ok: false, message: `Server is up, but it refuses this page: add ${location.origin} to CORS_ORIGINS in server/.env` }
+    } catch {
+      return { ok: false, message: `Cannot reach ${API_URL}: server not running, wrong address, or network down (${e instanceof Error ? e.message : e})` }
+    }
+  }
+}
+
 // Restore the saved session, or null if there is none or it has expired.
 export async function loadSession(): Promise<Session | null> {
   const session = await run<Session | undefined>('session', 'readonly', (s) => s.get('current'))

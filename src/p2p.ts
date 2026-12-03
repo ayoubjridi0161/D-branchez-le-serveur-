@@ -14,6 +14,7 @@ const GET_LIMIT = 100
 const GET_WINDOW_MS = 10_000
 const MAX_HAVE_IDS = 10_000
 const RETRY_DELAYS_MS = [2_000, 4_000, 8_000] // covers a full rate-limit window
+const RESYNC_EVERY_MS = 30_000
 
 // Trystero's peerId changes every session, so each browser keeps its own id across reloads.
 // It names this device for chunk storage, and is the user id of guests.
@@ -192,6 +193,15 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
     })
   })
 
+  // Catch-up: every 30 s, tell every peer what we have; each one replies with what we miss.
+  // Repairs any live update that did not arrive, without waiting for a reconnection.
+  const resync = setInterval(() => {
+    if (!Object.keys(room.getPeers()).length) return
+    void stateVectorAction.send(Y.encodeStateVector(doc)).catch((error: unknown) => {
+      console.error('Failed to send state vector:', error)
+    })
+  }, RESYNC_EVERY_MS)
+
   const stopPeerLeave = room.onPeerLeave(({ peerId }) => {
     peerUsers.delete(peerId)
     peerDevices.delete(peerId)
@@ -210,6 +220,7 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
     stopPeerJoin()
     stopPeerLeave()
     replication.stop()
+    clearInterval(resync)
     listeners.clear()
 
     try {

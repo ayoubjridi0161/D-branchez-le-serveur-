@@ -1,6 +1,6 @@
 import { createLocalJWKSet, decodeJwt, importJWK, jwtVerify, type JWK } from 'jose'
 import { API_URL } from './auth'
-import type { ArticleIndexEntry, Base64, EntryPayload, Jwt, Session, SignedArticle, SignedEntry, UserId } from './types'
+import type { ArticleIndexEntry, Base64, Completion, EntryPayload, GameArticle, Jwt, Session, SignedArticle, SignedCompletion, SignedEntry, SignedGameArticle, UserId } from './types'
 
 const ISSUER = 'museum-p2p-auth'
 const AUDIENCE = 'museum-p2p'
@@ -134,6 +134,40 @@ export async function verifyArticle(key: string, a: SignedArticle) {
   if (!a || a.id !== key || !Array.isArray(a.chunks) || !a.chunks.every((c) => typeof c === 'string')) return false
   if (typeof a.title !== 'string' || typeof a.mime !== 'string' || !Number.isFinite(a.size) || !Number.isFinite(a.uploadedAt)) return false
   return verifySigned(a.token, a.uploaderId, a.uploadedAt, a.sig, articleParts(a))
+}
+
+// ---------- Game articles and mission completions ----------
+const gameParts = (a: GameArticle) => ['gameArticle', a.id, a.title, a.authorId, a.createdAt, a.missions]
+
+export async function signGameArticle(session: Session, article: GameArticle): Promise<SignedGameArticle> {
+  return { ...article, sig: await sign(session, gameParts(article)), token: session.token }
+}
+
+const isMission = (m: unknown) => {
+  const x = m as GameArticle['missions'][number]
+  return (
+    !!x && typeof x.id === 'string' && typeof x.title === 'string' && typeof x.description === 'string' &&
+    Array.isArray(x.rules) && x.rules.length > 0 &&
+    x.rules.every((r) => (r?.type === 'contains' || r?.type === 'notContains') && typeof r.text === 'string' && r.text.trim() !== '')
+  )
+}
+
+export async function verifyGameArticle(key: string, a: SignedGameArticle) {
+  if (!a || a.id !== key || typeof a.title !== 'string' || !Number.isFinite(a.createdAt)) return false
+  if (!Array.isArray(a.missions) || !a.missions.every(isMission)) return false
+  return verifySigned(a.token, a.authorId, a.createdAt, a.sig, gameParts(a))
+}
+
+const completionParts = (c: Completion) => ['completion', c.userId, c.missionId, c.articleId, c.ts]
+
+export async function signCompletion(session: Session, c: Completion): Promise<SignedCompletion> {
+  return { ...c, sig: await sign(session, completionParts(c)), token: session.token }
+}
+
+// Key is '<missionId>/<userId>', so a record cannot be moved to another player or mission.
+export async function verifyCompletion(key: string, c: SignedCompletion) {
+  if (!c || key !== `${c.missionId}/${c.userId}` || typeof c.articleId !== 'string' || !Number.isFinite(c.ts)) return false
+  return verifySigned(c.token, c.userId, c.ts, c.sig, completionParts(c))
 }
 
 // ---------- Profiles ----------
