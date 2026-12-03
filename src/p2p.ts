@@ -16,6 +16,17 @@ const MAX_HAVE_IDS = 10_000
 const RETRY_DELAYS_MS = [2_000, 4_000, 8_000] // covers a full rate-limit window
 const RESYNC_EVERY_MS = 30_000
 
+// Signaling brokers. The defaults emqx and hivemq time out ("connack timeout"), so only
+// the ones that answer are listed. ponytail: public brokers, run our own if these go down.
+const RELAY_URLS = ['wss://public:public@public.cloud.shiftr.io', 'wss://test.mosquitto.org:8081/mqtt']
+
+// STUN alone cannot connect peers behind strict NATs (mobile data, office wifi): they find
+// each other but the WebRTC link never opens. A TURN server relays traffic in that case.
+const env = import.meta.env
+const TURN_CONFIG = env.VITE_TURN_URL
+  ? [{ urls: env.VITE_TURN_URL.split(',').map((u: string) => u.trim()), username: env.VITE_TURN_USERNAME, credential: env.VITE_TURN_CREDENTIAL }]
+  : undefined
+
 // Trystero's peerId changes every session, so each browser keeps its own id across reloads.
 // It names this device for chunk storage, and is the user id of guests.
 export function getDeviceId(): string {
@@ -40,7 +51,7 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
       if (profiles.get(selfId) !== token) profiles.set(selfId, token)
     })
   }
-  const room = joinRoom({ appId: APP_ID }, roomId)
+  const room = joinRoom({ appId: APP_ID, relayConfig: { urls: RELAY_URLS }, turnConfig: TURN_CONFIG }, roomId)
   const updateAction = room.makeAction<Uint8Array>('yjs')
   const stateVectorAction = room.makeAction<Uint8Array>('yjs-sv')
   const helloAction = room.makeAction<HelloMsg>('hello')

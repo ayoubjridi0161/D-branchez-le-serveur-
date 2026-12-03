@@ -634,3 +634,10 @@ is now a "Test server connection" button. It asks the login server
   press the button again after it wakes up).
 
 Tested with the server stopped and running.
+
+- 2026-12-03 - Fixed peers not finding each other in production. Two of the four default meeting-point
+  servers (emqx, hivemq) no longer answer, which caused the "connack timeout" errors; the app now uses
+  only the two that work (shiftr, mosquitto). Also added optional TURN server support (VITE_TURN_URL,
+  VITE_TURN_USERNAME, VITE_TURN_CREDENTIAL): without one, people on mobile data or strict wifi can see
+  each other but cannot open a direct connection.
+- 2026-12-03 - TURN server list now ignores spaces after commas in VITE_TURN_URL.
