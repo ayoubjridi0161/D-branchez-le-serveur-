@@ -7,7 +7,7 @@
 export const CHUNK_SIZE = 256 * 1024
 export const REPLICATION_FACTOR = 3 // drop to 2 if you rarely have 4+ peers
 export const KNOWN_PEER_TTL_MS = 7 * 24 * 3600 * 1000
-export const CACHE_CAP_BYTES = 200 * 1024 * 1024
+export const STORAGE_CAP_BYTES = 200 * 1024 * 1024 // article pieces kept per device
 export const APP_ID = 'nuit-info-2026-museum-p2p'
 
 export type UserId = string // backend user id, also the stable peer id for chunk assignment
@@ -20,7 +20,7 @@ export type Base64 = string
 // doc.getMap<SignedEntry>('leaderboard:<gameId>') key: userId
 // doc.getMap<Jwt>('profiles')                     key: userId, value: that user's login token (gives the username)
 // Every peer verifies these values itself and ignores invalid ones (verify.ts, verified-map.ts).
-// doc.getMap<KnownPeer>('knownPeers')             key: userId (Phase 5)
+// doc.getMap<KnownPeer>('knownPeers')             key: device id (Phase 5)
 
 // An article is an uploaded file that never changes. Only this small entry is
 // copied to everyone; the file itself lives as chunks spread over peers.
@@ -41,8 +41,10 @@ export type SignedArticle = ArticleIndexEntry & {
   token: Jwt
 }
 
+// One entry per browser (device), not per account: chunks live in a browser's storage,
+// and a guest who logs in must stay the same storage node.
 export type KnownPeer = {
-  peerId: UserId
+  peerId: string // device id
   lastSeen: number
 }
 
@@ -67,8 +69,17 @@ export type SignedEntry = EntryPayload & {
 
 // ---------- Chunks (Phase 3) ----------
 // Chunk id = hex SHA-256 of its bytes, so a receiver can check any chunk it gets.
-// IndexedDB 'museum' / store 'chunks'    key: Hash       value: ArrayBuffer
-// IndexedDB 'museum' / store 'session'   key: 'current'  value: Session
+// IndexedDB 'museum' / store 'chunks'     key: Hash       value: ArrayBuffer
+// IndexedDB 'museum' / store 'chunkMeta'  key: Hash       value: ChunkMeta
+// IndexedDB 'museum' / store 'session'    key: 'current'  value: Session
+
+// Kept next to each chunk for the storage cap: least recently used chunks are evicted first,
+// except those assigned to this device or uploaded here.
+export type ChunkMeta = {
+  id: Hash
+  size: number
+  lastAccess: number
+}
 
 // ---------- Peer messages over Trystero ----------
 // room.makeAction<Uint8Array>('yjs')                                  Yjs update
@@ -78,7 +89,8 @@ export type SignedEntry = EntryPayload & {
 // room.makeAction<Hash, ArrayBuffer>('get', { kind: 'request' })      one chunk's bytes
 
 export type HelloMsg = {
-  userId: UserId // backend user id when logged in, otherwise a random id kept by this browser
+  userId: UserId // backend user id when logged in, otherwise the device id
+  deviceId: string // random id kept by this browser; chunk assignment uses it (Phase 5)
   token: Jwt | null // null for guests
 }
 

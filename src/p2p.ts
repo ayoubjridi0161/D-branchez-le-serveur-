@@ -3,14 +3,21 @@ import { IndexeddbPersistence } from 'y-indexeddb'
 import { joinRoom } from '@trystero-p2p/mqtt'
 import { APP_ID, type ArticleIndexEntry, type Hash, type HelloMsg, type Jwt, type UserId } from './types'
 import { getChunk, heldAmong, putChunk, sha256 } from './chunks'
+import { startReplication } from './replication'
 
 const ASK_TIMEOUT_MS = 3000
 const CHUNK_TIMEOUT_MS = 15000
 const PARALLEL_DOWNLOADS = 4
+// Each peer may download at most GET_LIMIT chunks from us per window (about 2.5 MB/s),
+// so one peer cannot flood another.
+const GET_LIMIT = 100
+const GET_WINDOW_MS = 10_000
+const MAX_HAVE_IDS = 10_000
+const RETRY_DELAYS_MS = [2_000, 4_000, 8_000] // covers a full rate-limit window
 
-// Trystero's peerId changes every session, so we keep our own id across reloads.
-// Used for guests; logged-in users use their account id instead.
-export function getGuestId(): UserId {
+// Trystero's peerId changes every session, so each browser keeps its own id across reloads.
+// It names this device for chunk storage, and is the user id of guests.
+export function getDeviceId(): string {
   let id = localStorage.getItem('peerId')
   if (!id) {
     id = crypto.randomUUID()
@@ -20,6 +27,7 @@ export function getGuestId(): UserId {
 }
 
 export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
+  const deviceId = getDeviceId()
   const doc = new Y.Doc()
 
   const persistence = new IndexeddbPersistence(`museum-${roomId}`, doc)
@@ -38,8 +46,9 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
   const haveAction = room.makeAction<Hash[], Hash[]>('have', { kind: 'request' })
   const getAction = room.makeAction<Hash, ArrayBuffer>('get', { kind: 'request' })
 
-  // Trystero session id -> stable user id, filled by 'hello' messages.
+  // Trystero session id -> stable user id and device id, filled by 'hello' messages.
   const peerUsers = new Map<string, UserId>()
+  const peerDevices = new Map<string, string>()
   const listeners = new Set<() => void>()
   const notify = () => listeners.forEach((fn) => fn())
   const onPeersChange = (fn: () => void) => {
@@ -69,51 +78,80 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
 
   const stopHello = helloAction.onMessage((msg, { peerId }) => {
     peerUsers.set(peerId, msg.userId)
+    if (typeof msg.deviceId === 'string') peerDevices.set(peerId, msg.deviceId)
     notify()
+    replication.soon()
   })
 
-  // Serve our chunks to other peers.
-  // ponytail: no per-peer rate limit yet (Phase 6).
-  const stopHave = haveAction.onRequest((ids) => heldAmong(ids))
-  const stopGet = getAction.onRequest(async (id) => {
+  // Serve our chunks to other peers, with a per-peer limit.
+  // ponytail: keyed by Trystero session id, so a peer that rejoins gets a fresh allowance.
+  const served = new Map<string, number[]>() // peerId -> times of recent downloads
+  const allowGet = (peerId: string) => {
+    const now = Date.now()
+    const recent = (served.get(peerId) ?? []).filter((t) => now - t < GET_WINDOW_MS)
+    const ok = recent.length < GET_LIMIT
+    if (ok) recent.push(now)
+    served.set(peerId, recent)
+    return ok
+  }
+
+  const stopHave = haveAction.onRequest((ids) => {
+    if (!Array.isArray(ids) || ids.length > MAX_HAVE_IDS) throw new Error('Bad request')
+    return heldAmong(ids.filter((id) => typeof id === 'string'))
+  })
+  const stopGet = getAction.onRequest(async (id, { peerId }) => {
+    if (typeof id !== 'string') throw new Error('Bad request')
+    if (!allowGet(peerId)) throw new Error('Rate limited, slow down')
     const bytes = await getChunk(id)
     if (!bytes) throw new Error('Chunk not held')
     return bytes
   })
 
   // Download one chunk from the first holder that sends bytes matching its hash.
-  const fetchChunk = async (id: Hash, holders: string[]) => {
-    for (const peerId of [...holders].sort(() => Math.random() - 0.5)) {
-      try {
-        const bytes = await getAction.request(id, { target: peerId, timeoutMs: CHUNK_TIMEOUT_MS })
-        if ((await sha256(bytes)) !== id) {
-          console.warn(`Corrupted chunk ${id} from ${peerId}, trying another holder`)
-          continue
+  // `stored` is false when the device is full: the bytes can still be shown, just not kept.
+  // If every holder refuses (busy or rate limited), wait and try them all again a few times.
+  const fetchChunk = async (id: Hash, holders: string[]): Promise<{ bytes: ArrayBuffer; stored: boolean }> => {
+    for (let round = 0; round <= RETRY_DELAYS_MS.length; round++) {
+      if (round) await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[round - 1]))
+      for (const peerId of [...holders].sort(() => Math.random() - 0.5)) {
+        try {
+          const bytes = await getAction.request(id, { target: peerId, timeoutMs: CHUNK_TIMEOUT_MS })
+          if ((await sha256(bytes)) !== id) {
+            console.warn(`Corrupted chunk ${id} from ${peerId}, trying another holder`)
+            continue
+          }
+          const stored = await putChunk(id, bytes) // if kept, we can serve it to others too
+          return { bytes, stored }
+        } catch (error) {
+          console.warn(`Peer ${peerId} could not send chunk ${id}:`, error)
         }
-        await putChunk(id, bytes) // we now hold it too and can serve it to others
-        return
-      } catch (error) {
-        console.warn(`Peer ${peerId} could not send chunk ${id}:`, error)
       }
     }
     throw new Error('No holder online for part of this article')
   }
 
+  // Ask every online peer which of these chunks it holds. Returns chunk -> Trystero peer ids.
+  const findHolders = async (ids: Hash[]) => {
+    const holders = new Map<Hash, string[]>()
+    const targets = Object.keys(room.getPeers())
+    if (!ids.length || !targets.length) return holders
+    const replies = await haveAction.requestMany(ids, { targets, timeoutMs: ASK_TIMEOUT_MS })
+    for (const reply of replies) {
+      if (reply.status !== 'fulfilled' || !Array.isArray(reply.value)) continue
+      for (const id of reply.value) holders.set(id, [...(holders.get(id) ?? []), reply.peerId])
+    }
+    return holders
+  }
+
   // Collect the missing chunks from online peers, then rebuild the file in order.
   const fetchArticle = async (article: ArticleIndexEntry, onProgress: (done: number, total: number) => void) => {
     const held = new Set(await heldAmong(article.chunks))
+    const fetched = new Map<Hash, ArrayBuffer>() // kept in memory too, in case storage is full
     const missing = [...new Set(article.chunks)].filter((id) => !held.has(id))
     onProgress(0, missing.length)
 
     if (missing.length) {
-      // Ask every online peer which of the missing chunks it holds.
-      const targets = Object.keys(room.getPeers())
-      const replies = targets.length ? await haveAction.requestMany(missing, { targets, timeoutMs: ASK_TIMEOUT_MS }) : []
-      const holders = new Map<Hash, string[]>()
-      for (const reply of replies) {
-        if (reply.status !== 'fulfilled') continue
-        for (const id of reply.value) holders.set(id, [...(holders.get(id) ?? []), reply.peerId])
-      }
+      const holders = await findHolders(missing)
       if (missing.some((id) => !holders.has(id))) throw new Error('No holder online for part of this article')
 
       // A few downloads at a time, spread over the holders.
@@ -122,30 +160,44 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
       const worker = async () => {
         while (next < missing.length) {
           const id = missing[next++]
-          await fetchChunk(id, holders.get(id)!)
+          fetched.set(id, (await fetchChunk(id, holders.get(id)!)).bytes)
           onProgress(++done, missing.length)
         }
       }
       await Promise.all(Array.from({ length: PARALLEL_DOWNLOADS }, worker))
     }
 
-    const parts = await Promise.all(article.chunks.map(getChunk))
+    const parts = await Promise.all(article.chunks.map(async (id) => fetched.get(id) ?? getChunk(id)))
     if (parts.some((p) => !p)) throw new Error('A chunk disappeared from local storage')
     return new Blob(parts as ArrayBuffer[], { type: article.mime })
   }
+
+  // Keep every chunk on REPLICATION_FACTOR devices (Phase 5).
+  const replication = startReplication({
+    doc,
+    deviceId,
+    userId: selfId,
+    ready: persistence.whenSynced,
+    findHolders,
+    fetchChunk,
+    deviceOf: (peerId) => peerDevices.get(peerId),
+  })
 
   const stopPeerJoin = room.onPeerJoin(({ peerId }) => {
     void stateVectorAction.send(Y.encodeStateVector(doc), { target: peerId }).catch((error: unknown) => {
       console.error('Failed to send state vector:', error)
     })
-    void helloAction.send({ userId: selfId, token }, { target: peerId }).catch((error: unknown) => {
+    void helloAction.send({ userId: selfId, deviceId, token }, { target: peerId }).catch((error: unknown) => {
       console.error('Failed to send hello:', error)
     })
   })
 
   const stopPeerLeave = room.onPeerLeave(({ peerId }) => {
     peerUsers.delete(peerId)
+    peerDevices.delete(peerId)
+    served.delete(peerId)
     notify()
+    replication.soon()
   })
 
   const destroy = async () => {
@@ -157,6 +209,7 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
     stopGet()
     stopPeerJoin()
     stopPeerLeave()
+    replication.stop()
     listeners.clear()
 
     try {
@@ -166,5 +219,5 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
     }
   }
 
-  return { selfId, doc, room, persistence, peerUsers, onPeersChange, fetchArticle, destroy }
+  return { selfId, deviceId, doc, room, persistence, peerUsers, onPeersChange, fetchArticle, replication, destroy }
 }

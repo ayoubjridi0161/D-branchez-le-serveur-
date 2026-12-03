@@ -2,6 +2,7 @@ import express from 'express'
 import cors from 'cors'
 import { rateLimit } from 'express-rate-limit'
 import { authRouter } from './routes/auth.js'
+import { scoresRouter } from './routes/scores.js'
 
 export function createApp({ db, tokens, config }) {
   const app = express()
@@ -30,6 +31,7 @@ export function createApp({ db, tokens, config }) {
   app.use('/api/auth/login', limiter)
   app.use('/api/auth/register', limiter)
   app.use('/api/auth', authRouter({ db, tokens }))
+  app.use('/api/scores', scoresRouter({ db, tokens }))
 
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }))
   // eslint-disable-next-line no-unused-vars

@@ -83,11 +83,7 @@ export function vote(doc: Y.Doc, session: Session, articleId: string, value: -1 
   return writeEntry(doc, `votes:${articleId}`, current, session, value)
 }
 
-// Keeps only the best score.
-export async function submitScore(doc: Y.Doc, session: Session, gameId: string, score: number) {
-  const current = leaderboardView(doc, gameId).valid.get(session.user.id)
-  if (current === undefined || score > current.value) await writeEntry(doc, `leaderboard:${gameId}`, current, session, score)
-}
+// Scores go through the server's version manager: see scores.ts.
 
 export const tally = (entries: Iterable<SignedEntry>) => [...entries].reduce((sum, e) => sum + e.value, 0)
 export const ranking = (entries: Iterable<SignedEntry>) => [...entries].sort((a, b) => b.value - a.value)
