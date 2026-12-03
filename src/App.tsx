@@ -6,7 +6,7 @@ import { REPLICATION_FACTOR, STORAGE_CAP_BYTES, type Mission, type Session, type
 import { storageUsed } from './chunks'
 import { catalogView, displayName, profilesView, randomName, tally, uploadArticle, vote, votesView } from './data'
 import {
-  applyTextEdit, completionsOf, createGameArticle, gameArticlesView, gameTextOf, missionPasses, parseRules, progressBoard, progressView, watchMissions,
+  allGameArticles, applyTextEdit, completionsOf, createGameArticle, gameArticlesView, gameTextOf, missionPasses, parseRules, progressBoard, progressView, watchMissions,
 } from './game'
 import type { VerifiedMap } from './verified-map'
 
@@ -426,9 +426,9 @@ function useYText(text: Y.Text) {
 }
 
 function GameList({ p2p, open }: { p2p: P2P; open: (id: string) => void }) {
-  const articles = useVerified(gameArticlesView(p2p.doc))
+  useVerified(gameArticlesView(p2p.doc))
   useVerified(progressView(p2p.doc))
-  const list = [...articles.values()].sort((a, b) => a.createdAt - b.createdAt)
+  const list = [...allGameArticles(p2p.doc).values()].sort((a, b) => a.createdAt - b.createdAt)
 
   return (
     <section>
@@ -473,7 +473,8 @@ function ProgressBoard({ p2p }: { p2p: P2P }) {
 }
 
 function GamePage({ p2p, session, id, back }: Props & { id: string; back: () => void }) {
-  const article = useVerified(gameArticlesView(p2p.doc)).get(id)
+  useVerified(gameArticlesView(p2p.doc))
+  const article = allGameArticles(p2p.doc).get(id)
   useVerified(progressView(p2p.doc))
   useVerified(profilesView(p2p.doc))
   const text = gameTextOf(p2p.doc, id)
@@ -492,7 +493,7 @@ function GamePage({ p2p, session, id, back }: Props & { id: string; back: () => 
     <article>
       <button onClick={back}>Back</button>
       <h2>{article.title}</h2>
-      <p>by {displayName(p2p.doc, article.authorId)}</p>
+      <p>by {article.authorId ? displayName(p2p.doc, article.authorId) : 'the museum archive'}</p>
       {notice && <p role="status" style={{ background: '#e7f7e7', padding: '0.5rem' }}>{notice}</p>}
       <h3>Missions</h3>
       <ul>

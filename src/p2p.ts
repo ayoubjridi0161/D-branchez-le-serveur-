@@ -4,6 +4,7 @@ import { joinRoom } from '@trystero-p2p/mqtt'
 import { APP_ID, type ArticleIndexEntry, type Hash, type HelloMsg, type Jwt, type UserId } from './types'
 import { getChunk, heldAmong, putChunk, sha256 } from './chunks'
 import { startReplication } from './replication'
+import { seedPublicArticles } from './public-articles'
 
 const ASK_TIMEOUT_MS = 3000
 const CHUNK_TIMEOUT_MS = 15000
@@ -194,6 +195,9 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
     fetchChunk,
     deviceOf: (peerId) => peerDevices.get(peerId),
   })
+
+  // Articles in /public that no peer has a version of yet start from the file.
+  void seedPublicArticles(doc, persistence.whenSynced)
 
   const stopPeerJoin = room.onPeerJoin(({ peerId }) => {
     void stateVectorAction.send(Y.encodeStateVector(doc), { target: peerId }).catch((error: unknown) => {

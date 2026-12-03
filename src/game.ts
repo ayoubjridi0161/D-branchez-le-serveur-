@@ -1,7 +1,8 @@
 import * as Y from 'yjs'
 import { VerifiedMap } from './verified-map'
+import { publicArticles } from './public-articles'
 import { signCompletion, signGameArticle, verifyCompletion, verifyGameArticle } from './verify'
-import type { Mission, MissionRule, Session, SignedCompletion, SignedGameArticle, UserId } from './types'
+import type { GameArticle, Mission, MissionRule, Session, SignedCompletion, SignedGameArticle, UserId } from './types'
 
 // ---------- Shared data, read through verified views ----------
 const views = new WeakMap<Y.Doc, { articles: VerifiedMap<SignedGameArticle>; progress: VerifiedMap<SignedCompletion> }>()
@@ -20,6 +21,10 @@ function viewsOf(doc: Y.Doc) {
 export const gameArticlesView = (doc: Y.Doc) => viewsOf(doc).articles
 export const progressView = (doc: Y.Doc) => viewsOf(doc).progress
 export const gameTextOf = (doc: Y.Doc, articleId: string) => doc.getText(`gameText:${articleId}`)
+
+// Articles shipped in /public first, then the verified ones players wrote.
+export const allGameArticles = (doc: Y.Doc): Map<string, GameArticle> =>
+  new Map<string, GameArticle>([...publicArticles.map((a) => [a.id, a] as const), ...gameArticlesView(doc).valid])
 
 // ---------- Mission rules ----------
 const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim()
@@ -58,7 +63,7 @@ export const completionsOf = (doc: Y.Doc, missionId: string) =>
 
 // Watch an article while this player edits it. A mission is credited to this player when
 // their own edit (not a peer's) turns it from failing to passing.
-export function watchMissions(doc: Y.Doc, article: SignedGameArticle, session: Session | null, onCredit?: (mission: Mission) => void) {
+export function watchMissions(doc: Y.Doc, article: GameArticle, session: Session | null, onCredit?: (mission: Mission) => void) {
   const text = gameTextOf(doc, article.id)
   const passing = new Map(article.missions.map((m) => [m.id, missionPasses(m, text.toString())]))
 
@@ -86,7 +91,7 @@ async function credit(doc: Y.Doc, session: Session, articleId: string, missionId
 
 // Players ranked by missions completed (only missions of verified articles count).
 export function progressBoard(doc: Y.Doc): { userId: UserId; done: number }[] {
-  const missions = new Set([...gameArticlesView(doc).valid.values()].flatMap((a) => a.missions.map((m) => m.id)))
+  const missions = new Set([...allGameArticles(doc).values()].flatMap((a) => a.missions.map((m) => m.id)))
   const counts = new Map<UserId, number>()
   for (const c of progressView(doc).valid.values()) if (missions.has(c.missionId)) counts.set(c.userId, (counts.get(c.userId) ?? 0) + 1)
   return [...counts].map(([userId, done]) => ({ userId, done })).sort((a, b) => b.done - a.done)

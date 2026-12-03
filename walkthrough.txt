@@ -641,3 +641,12 @@ Tested with the server stopped and running.
   VITE_TURN_USERNAME, VITE_TURN_CREDENTIAL): without one, people on mobile data or strict wifi can see
   each other but cannot open a direct connection.
 - 2026-12-03 - TURN server list now ignores spaces after commas in VITE_TURN_URL.
+- 2026-12-03 - Stopped tracking .env in git (added to .gitignore): Netlify refused to build because the TURN password was in the repo.
+- 2026-12-03 - Articles from the /public folder. Put a file (.pdf, .md or .txt) in public/ and list it in
+  public/articles.json (id, title, file, optional missions). When the app opens, it waits a few seconds for
+  other players' copies; if nobody has a version of that article yet, the text is taken from the file in
+  /public (for a PDF, its text is extracted) and sent to every peer. From then on it is edited like any
+  game article: every change goes to all peers, and new players get the latest edited version from them,
+  not the original file. Two players who are alone at the same time and both load the file do not get the
+  text twice: both build exactly the same starting text, so it merges into one copy. First article:
+  Best_Innovation_2016.pdf. New library: pdfjs-dist (only loaded when a PDF must be read).
