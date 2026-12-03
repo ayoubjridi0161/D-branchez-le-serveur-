@@ -13,6 +13,7 @@ export const APP_ID = 'nuit-info-2026-museum-p2p'
 export type UserId = string // backend user id, also the stable peer id for chunk assignment
 export type Hash = string // hex SHA-256
 export type Base64 = string
+export type RoomInfo = { id: string; name: string; createdAt: number; ownerId: string }
 
 // ---------- Yjs document (Phase 1) ----------
 // doc.getMap<SignedArticle>('catalog')           key: article id
@@ -21,7 +22,8 @@ export type Base64 = string
 // doc.getText('gameText:<articleId>')             the article text everyone edits together (Markdown)
 // doc.getMap<SignedCompletion>('progress')        key: '<missionId>/<userId>'
 // doc.getMap<Jwt>('profiles')                     key: userId, value: that user's login token (gives the username)
-// Every peer verifies these values itself and ignores invalid ones (verify.ts, verified-map.ts).
+// doc.getMap<RoomInfo>('roomDirectory')            key: room id; shared through the Grand Hall document
+// Signed records are verified by every peer; roomDirectory is public discovery metadata.
 // doc.getMap<KnownPeer>('knownPeers')             key: device id (Phase 5)
 
 // An article is an uploaded file that never changes. Only this small entry is

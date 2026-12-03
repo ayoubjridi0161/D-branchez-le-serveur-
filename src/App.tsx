@@ -2,13 +2,14 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import * as Y from 'yjs'
 import { connect, getDeviceId } from './p2p'
 import { authenticate, checkServer, loadSession, logout } from './auth'
-import { REPLICATION_FACTOR, STORAGE_CAP_BYTES, type Mission, type Session, type SignedArticle } from './types'
+import { REPLICATION_FACTOR, STORAGE_CAP_BYTES, type Mission, type RoomInfo, type Session, type SignedArticle, type UserId } from './types'
 import { storageUsed } from './chunks'
 import { catalogView, displayName, profilesView, randomName, tally, uploadArticle, vote, votesView } from './data'
 import {
   allGameArticles, applyTextEdit, completionsOf, createGameArticle, gameArticlesView, gameTextOf, missionPasses, parseRules, progressBoard, progressView, watchMissions,
 } from './game'
 import type { VerifiedMap } from './verified-map'
+import { createRoom, isRoomInfo, LEGACY_ROOM, migrateSavedRooms, roomDirectoryOf } from './rooms'
 
 type P2P = ReturnType<typeof connect>
 const formatSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
@@ -22,7 +23,9 @@ function useVerified<T>(view: VerifiedMap<T>) {
 export default function App() {
   // undefined while the saved session loads, null for a guest
   const [session, setSession] = useState<Session | null | undefined>(undefined)
-  const [p2p, setP2p] = useState<P2P | null>(null)
+  const [hub, setHub] = useState<P2P | null>(null)
+  const [roomConnection, setRoomConnection] = useState<{ roomId: string; p2p: P2P } | null>(null)
+  const [activeRoom, setActiveRoom] = useState<RoomInfo | null>(null)
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
@@ -43,45 +46,131 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [session])
 
-  // Logged-in users join the network under their account id, guests under a local random id.
-  // Logging in or out reconnects with the new identity.
+  // Every visitor stays connected to Grand Hall for shared information.
   const selfId = session === undefined ? null : (session?.user.id ?? getDeviceId())
   const token = session?.token ?? null
+  const activeRoomId = activeRoom?.id
   useEffect(() => {
     if (!selfId) return
-    const instance = connect('grand-hall', selfId, token)
-    // For the demo's "modified client" step: the shared data is reachable from the browser console.
-    // Harmless: anyone can already change their own copy of the app; every peer verifies what it receives.
+    const instance = connect(LEGACY_ROOM.id, selfId, token)
+    migrateSavedRooms(instance.doc)
     ;(window as unknown as { museum: P2P }).museum = instance
-    setP2p(instance)
+    setHub(instance)
     return () => {
-      setP2p(null)
+      setHub((current) => current === instance ? null : current)
       void instance.destroy().catch((error: unknown) => {
-        console.error('Failed to close P2P connection:', error)
+        console.error('Failed to close Grand Hall connection:', error)
       })
     }
   }, [selfId, token])
 
-  if (!p2p || session === undefined) return <main>Connecting...</main>
+  useEffect(() => {
+    if (!selfId || !activeRoomId || activeRoomId === LEGACY_ROOM.id) return
+    const instance = connect(activeRoomId, selfId, token)
+    // For the demo's "modified client" step: the shared data is reachable from the browser console.
+    // Harmless: anyone can already change their own copy of the app; every peer verifies what it receives.
+    ;(window as unknown as { museum: P2P }).museum = instance
+    setRoomConnection({ roomId: activeRoomId, p2p: instance })
+    return () => {
+      setRoomConnection((current) => current?.p2p === instance ? null : current)
+      void instance.destroy().catch((error: unknown) => {
+        console.error('Failed to close P2P connection:', error)
+      })
+    }
+  }, [selfId, token, activeRoomId])
+
+  if (!hub || session === undefined || !selfId) return <main>Connecting to Grand Hall...</main>
   const login = (s: Session | null) => {
     setNotice('')
     setSession(s)
   }
-  return <Museum p2p={p2p} session={session} setSession={login} notice={notice} />
+  if (!activeRoom) {
+    return (
+      <main style={{ maxWidth: 720, margin: '2rem auto', fontFamily: 'serif' }}>
+        <h1>Museum of 2046</h1>
+        <Account session={session} setSession={login} notice={notice} />
+        <RoomDirectory doc={hub.doc} ownerId={selfId} join={setActiveRoom} />
+        <ProgressBoard p2p={hub} title="Grand Hall leaderboard" />
+      </main>
+    )
+  }
+  const p2p = activeRoom.id === LEGACY_ROOM.id ? hub : roomConnection?.roomId === activeRoom.id ? roomConnection.p2p : null
+  if (!p2p) return <main>Connecting to {activeRoom.name}...</main>
+  return <Museum p2p={p2p} hub={hub} session={session} setSession={login} notice={notice} room={activeRoom} leave={() => setActiveRoom(null)} />
 }
 
 type Props = { p2p: P2P; session: Session | null }
 
-function Museum({ p2p, session, setSession, notice }: Props & { setSession: (s: Session | null) => void; notice: string }) {
+function useRoomList(doc: Y.Doc) {
+  const directory = roomDirectoryOf(doc)
+  const revision = useRef(0)
+  useSyncExternalStore(
+    (notify) => {
+      const onChange = () => {
+        revision.current++
+        notify()
+      }
+      directory.observe(onChange)
+      return () => directory.unobserve(onChange)
+    },
+    () => revision.current,
+    () => revision.current,
+  )
+  const rooms = [...directory.entries()]
+    .filter(([id, room]) => id !== LEGACY_ROOM.id && isRoomInfo(room) && room.id === id)
+    .map(([, room]) => room)
+  return [LEGACY_ROOM, ...rooms].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+function RoomDirectory({ doc, ownerId, join }: { doc: Y.Doc; ownerId: UserId; join: (room: RoomInfo) => void }) {
+  const rooms = useRoomList(doc)
+  const [name, setName] = useState('')
+  const [error, setError] = useState('')
+
+  const create = () => {
+    setError('')
+    try {
+      join(createRoom(doc, name, ownerId))
+      setName('')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  return (
+    <section>
+      <h2>Rooms</h2>
+      {rooms.length ? (
+        <ul>
+          {rooms.map((room) => (
+            <li key={room.id}>
+              <b>{room.name}</b> <button onClick={() => join(room)}>Join</button>
+            </li>
+          ))}
+        </ul>
+      ) : <p>No rooms are currently advertised. Create one to get started.</p>}
+      <h3>Create a room</h3>
+      <input value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') create() }} maxLength={60} placeholder="Room name" />
+      <button onClick={create} disabled={!name.trim()}>Create and join</button>
+      <p>This list is shared and saved in Grand Hall. Anyone can join a listed room.</p>
+      {error && <p role="alert" style={{ color: 'crimson' }}>{error}</p>}
+    </section>
+  )
+}
+
+function Museum({ p2p, hub, session, setSession, notice, room, leave }: Props & { hub: P2P; setSession: (s: Session | null) => void; notice: string; room: RoomInfo; leave: () => void }) {
   const [openId, setOpenId] = useState<string | null>(null) // uploaded file
   const [gameId, setGameId] = useState<string | null>(null) // game article
 
   return (
     <main style={{ maxWidth: 720, margin: '2rem auto', fontFamily: 'serif' }}>
       <h1>Museum of 2046</h1>
+      <p>Room: <b>{room.name}</b> <button onClick={leave}>Leave room</button></p>
       <StorageWarning />
       <Account session={session} setSession={setSession} notice={notice} />
       <Peers p2p={p2p} />
+      <ProgressBoard p2p={hub} title="Grand Hall leaderboard" />
+      {room.id !== LEGACY_ROOM.id && <ProgressBoard p2p={p2p} title={`${room.name} leaderboard`} />}
       {gameId ? (
         <GamePage p2p={p2p} session={session} id={gameId} back={() => setGameId(null)} />
       ) : openId ? (
@@ -89,7 +178,6 @@ function Museum({ p2p, session, setSession, notice }: Props & { setSession: (s: 
       ) : (
         <>
           <GameList p2p={p2p} open={setGameId} />
-          <ProgressBoard p2p={p2p} />
           {session && <NewGameArticle p2p={p2p} session={session} />}
           <ArticleList p2p={p2p} session={session} open={setOpenId} />
         </>
@@ -448,7 +536,7 @@ function GameList({ p2p, open }: { p2p: P2P; open: (id: string) => void }) {
   )
 }
 
-function ProgressBoard({ p2p }: { p2p: P2P }) {
+function ProgressBoard({ p2p, title = 'Progress' }: { p2p: P2P; title?: string }) {
   useVerified(gameArticlesView(p2p.doc))
   useVerified(progressView(p2p.doc))
   useVerified(profilesView(p2p.doc))
@@ -456,7 +544,7 @@ function ProgressBoard({ p2p }: { p2p: P2P }) {
 
   return (
     <section>
-      <h2>Progress</h2>
+      <h2>{title}</h2>
       {board.length === 0 ? (
         <p>No mission completed yet.</p>
       ) : (

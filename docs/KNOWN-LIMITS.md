@@ -1,6 +1,6 @@
 # Known limits
 
-The museum works without a central data server: game articles, mission progress, files and votes live in the visitors' browsers and travel directly between them. This section states what the design guarantees and what it doesn't.
+The museum works without a central data server: game articles, mission progress, files and votes live in the visitors' browsers and travel directly between them. Visitors can create or join rooms; each room has its own saved Yjs document and P2P network. Every visitor also stays connected to the built-in **Grand Hall**, whose document holds general room information and the Grand Hall leaderboard. This section states what the design guarantees and what it doesn't.
 
 ## Availability is not guaranteed
 
@@ -46,7 +46,9 @@ There is no moderation and no admin role yet. Game articles (title and missions)
 
 ## Privacy
 
-The museum is public by design. Peers find each other through public MQTT brokers, and anyone who knows the app and room names can join and read all shared data: game articles and their rules, progress, files, votes, usernames and user IDs. Data is not encrypted at rest in the browser. Passwords never leave the login server, and are stored there as salted `scrypt` hashes.
+Room names are stored in the shared Grand Hall Yjs document, so the directory is persistent and available to visitors who connect to Grand Hall. The Grand Hall leaderboard is also shared there; progress in a custom room stays in that room and has a separate leaderboard. Each room uses a separate Yjs document, local persistence key and P2P network, so peers in other rooms do not receive that room's game articles, progress, files, votes, usernames or user IDs.
+
+Rooms are public, not access-controlled: anyone who can see or learn a room's ID can join and read its shared data. Peers find each other through public MQTT brokers, and shared data is not encrypted at rest in the browser. Passwords never leave the login server, and are stored there as salted `scrypt` hashes.
 
 ## Other limits
 
