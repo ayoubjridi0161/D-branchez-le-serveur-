@@ -39,11 +39,11 @@ export function getDeviceId(): string {
   return id
 }
 
-export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
+export function connectDocument(documentId: string, selfId: UserId, token: Jwt | null) {
   const deviceId = getDeviceId()
   const doc = new Y.Doc()
 
-  const persistence = new IndexeddbPersistence(`museum-${roomId}`, doc)
+  const persistence = new IndexeddbPersistence(`museum-${documentId}`, doc)
   // Publish our login token so peers can show our username. Waits for the saved data
   // first, so an old token from a previous session cannot win the merge.
   if (token) {
@@ -52,12 +52,12 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
       if (profiles.get(selfId) !== token) profiles.set(selfId, token)
     })
   }
-  const room = joinRoom({ appId: APP_ID, relayConfig: { urls: RELAY_URLS }, turnConfig: TURN_CONFIG }, roomId)
-  const updateAction = room.makeAction<Uint8Array>('yjs')
-  const stateVectorAction = room.makeAction<Uint8Array>('yjs-sv')
-  const helloAction = room.makeAction<HelloMsg>('hello')
-  const haveAction = room.makeAction<Hash[], Hash[]>('have', { kind: 'request' })
-  const getAction = room.makeAction<Hash, ArrayBuffer>('get', { kind: 'request' })
+  const peerRoom = joinRoom({ appId: APP_ID, relayConfig: { urls: RELAY_URLS }, turnConfig: TURN_CONFIG }, documentId)
+  const updateAction = peerRoom.makeAction<Uint8Array>('yjs')
+  const stateVectorAction = peerRoom.makeAction<Uint8Array>('yjs-sv')
+  const helloAction = peerRoom.makeAction<HelloMsg>('hello')
+  const haveAction = peerRoom.makeAction<Hash[], Hash[]>('have', { kind: 'request' })
+  const getAction = peerRoom.makeAction<Hash, ArrayBuffer>('get', { kind: 'request' })
 
   // Trystero session id -> stable user id and device id, filled by 'hello' messages.
   const peerUsers = new Map<string, UserId>()
@@ -146,7 +146,7 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
   // Ask every online peer which of these chunks it holds. Returns chunk -> Trystero peer ids.
   const findHolders = async (ids: Hash[]) => {
     const holders = new Map<Hash, string[]>()
-    const targets = Object.keys(room.getPeers())
+    const targets = Object.keys(peerRoom.getPeers())
     if (!ids.length || !targets.length) return holders
     const replies = await haveAction.requestMany(ids, { targets, timeoutMs: ASK_TIMEOUT_MS })
     for (const reply of replies) {
@@ -199,7 +199,7 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
   // Articles in /public that no peer has a version of yet start from the file.
   void seedPublicArticles(doc, persistence.whenSynced)
 
-  const stopPeerJoin = room.onPeerJoin(({ peerId }) => {
+  const stopPeerJoin = peerRoom.onPeerJoin(({ peerId }) => {
     void stateVectorAction.send(Y.encodeStateVector(doc), { target: peerId }).catch((error: unknown) => {
       console.error('Failed to send state vector:', error)
     })
@@ -211,13 +211,13 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
   // Catch-up: every 30 s, tell every peer what we have; each one replies with what we miss.
   // Repairs any live update that did not arrive, without waiting for a reconnection.
   const resync = setInterval(() => {
-    if (!Object.keys(room.getPeers()).length) return
+    if (!Object.keys(peerRoom.getPeers()).length) return
     void stateVectorAction.send(Y.encodeStateVector(doc)).catch((error: unknown) => {
       console.error('Failed to send state vector:', error)
     })
   }, RESYNC_EVERY_MS)
 
-  const stopPeerLeave = room.onPeerLeave(({ peerId }) => {
+  const stopPeerLeave = peerRoom.onPeerLeave(({ peerId }) => {
     peerUsers.delete(peerId)
     peerDevices.delete(peerId)
     served.delete(peerId)
@@ -239,11 +239,13 @@ export function connect(roomId: string, selfId: UserId, token: Jwt | null) {
     listeners.clear()
 
     try {
-      await Promise.all([room.leave(), persistence.destroy()])
+      await Promise.all([peerRoom.leave(), persistence.destroy()])
     } finally {
       doc.destroy()
     }
   }
 
-  return { selfId, deviceId, doc, room, persistence, peerUsers, onPeersChange, fetchArticle, replication, destroy }
+  return { selfId, deviceId, doc, room: peerRoom, persistence, peerUsers, onPeersChange, fetchArticle, replication, destroy }
 }
+
+export type P2PConnection = ReturnType<typeof connectDocument>

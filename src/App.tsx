@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import * as Y from 'yjs'
-import { connect, getDeviceId } from './p2p'
+import { getDeviceId, type P2PConnection } from './p2p'
 import { authenticate, checkServer, loadSession, logout } from './auth'
 import { REPLICATION_FACTOR, STORAGE_CAP_BYTES, type Mission, type RoomInfo, type Session, type SignedArticle, type UserId } from './types'
 import { storageUsed } from './chunks'
@@ -9,9 +9,9 @@ import {
   allGameArticles, applyTextEdit, completionsOf, createGameArticle, gameArticlesView, gameTextOf, missionPasses, parseRules, progressBoard, progressView, watchMissions,
 } from './game'
 import type { VerifiedMap } from './verified-map'
-import { createRoom, isRoomInfo, LEGACY_ROOM, migrateSavedRooms, roomDirectoryOf } from './rooms'
+import { connectRoomNetwork, createRoom, isRoomInfo, LEGACY_ROOM, roomDirectoryOf, type RoomNetwork } from './rooms'
 
-type P2P = ReturnType<typeof connect>
+type P2P = P2PConnection
 const formatSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
 
 // Re-render whenever the verified values of a shared map change. Returns only verified values.
@@ -23,9 +23,10 @@ function useVerified<T>(view: VerifiedMap<T>) {
 export default function App() {
   // undefined while the saved session loads, null for a guest
   const [session, setSession] = useState<Session | null | undefined>(undefined)
-  const [hub, setHub] = useState<P2P | null>(null)
-  const [roomConnection, setRoomConnection] = useState<{ roomId: string; p2p: P2P } | null>(null)
+  const [network, setNetwork] = useState<RoomNetwork | null>(null)
+  const [roomConnection, setRoomConnection] = useState<{ network: RoomNetwork; roomId: string; p2p: P2P } | null>(null)
   const [activeRoom, setActiveRoom] = useState<RoomInfo | null>(null)
+  const activeRoomRef = useRef<RoomInfo | null>(null)
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
@@ -49,54 +50,67 @@ export default function App() {
   // Every visitor stays connected to Grand Hall for shared information.
   const selfId = session === undefined ? null : (session?.user.id ?? getDeviceId())
   const token = session?.token ?? null
-  const activeRoomId = activeRoom?.id
+  useEffect(() => {
+    activeRoomRef.current = activeRoom
+  }, [activeRoom])
+
   useEffect(() => {
     if (!selfId) return
-    const instance = connect(LEGACY_ROOM.id, selfId, token)
-    migrateSavedRooms(instance.doc)
-    ;(window as unknown as { museum: P2P }).museum = instance
-    setHub(instance)
+    const instance = connectRoomNetwork(selfId, token)
+    ;(window as unknown as { museum: P2P }).museum = instance.hub
+    setNetwork(instance)
+    const selected = activeRoomRef.current
+    if (selected) {
+      const p2p = instance.join(selected)
+      ;(window as unknown as { museum: P2P }).museum = p2p
+      setRoomConnection({ network: instance, roomId: selected.id, p2p })
+    }
     return () => {
-      setHub((current) => current === instance ? null : current)
+      setNetwork((current) => current === instance ? null : current)
       void instance.destroy().catch((error: unknown) => {
-        console.error('Failed to close Grand Hall connection:', error)
+        console.error('Failed to close room network:', error)
       })
     }
   }, [selfId, token])
 
-  useEffect(() => {
-    if (!selfId || !activeRoomId || activeRoomId === LEGACY_ROOM.id) return
-    const instance = connect(activeRoomId, selfId, token)
-    // For the demo's "modified client" step: the shared data is reachable from the browser console.
-    // Harmless: anyone can already change their own copy of the app; every peer verifies what it receives.
-    ;(window as unknown as { museum: P2P }).museum = instance
-    setRoomConnection({ roomId: activeRoomId, p2p: instance })
-    return () => {
-      setRoomConnection((current) => current?.p2p === instance ? null : current)
-      void instance.destroy().catch((error: unknown) => {
-        console.error('Failed to close P2P connection:', error)
-      })
-    }
-  }, [selfId, token, activeRoomId])
-
-  if (!hub || session === undefined || !selfId) return <main>Connecting to Grand Hall...</main>
+  if (!network || session === undefined || !selfId) return <main>Connecting to Grand Hall...</main>
   const login = (s: Session | null) => {
     setNotice('')
     setSession(s)
+  }
+  const joinRoom = (room: RoomInfo) => {
+    try {
+      const p2p = network.join(room)
+      ;(window as unknown as { museum: P2P }).museum = p2p
+      activeRoomRef.current = room
+      setActiveRoom(room)
+      setRoomConnection({ network, roomId: room.id, p2p })
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error))
+    }
+  }
+  const leaveRoom = () => {
+    network.leave()
+    ;(window as unknown as { museum: P2P }).museum = network.hub
+    activeRoomRef.current = null
+    setRoomConnection(null)
+    setActiveRoom(null)
   }
   if (!activeRoom) {
     return (
       <main style={{ maxWidth: 720, margin: '2rem auto', fontFamily: 'serif' }}>
         <h1>Museum of 2046</h1>
         <Account session={session} setSession={login} notice={notice} />
-        <RoomDirectory doc={hub.doc} ownerId={selfId} join={setActiveRoom} />
-        <ProgressBoard p2p={hub} title="Grand Hall leaderboard" />
+        <RoomDirectory doc={network.hub.doc} ownerId={selfId} join={joinRoom} />
+        <ProgressBoard p2p={network.hub} title="Grand Hall leaderboard" />
       </main>
     )
   }
-  const p2p = activeRoom.id === LEGACY_ROOM.id ? hub : roomConnection?.roomId === activeRoom.id ? roomConnection.p2p : null
+  const p2p = activeRoom.id === LEGACY_ROOM.id
+    ? network.hub
+    : roomConnection?.network === network && roomConnection.roomId === activeRoom.id ? roomConnection.p2p : null
   if (!p2p) return <main>Connecting to {activeRoom.name}...</main>
-  return <Museum p2p={p2p} hub={hub} session={session} setSession={login} notice={notice} room={activeRoom} leave={() => setActiveRoom(null)} />
+  return <Museum p2p={p2p} hub={network.hub} session={session} setSession={login} notice={notice} room={activeRoom} leave={leaveRoom} />
 }
 
 type Props = { p2p: P2P; session: Session | null }

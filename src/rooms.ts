@@ -1,8 +1,50 @@
 import type * as Y from 'yjs'
-import type { RoomInfo, UserId } from './types'
+import { connectDocument, type P2PConnection } from './p2p'
+import type { Jwt, RoomInfo, UserId } from './types'
 
 const PREVIOUS_ROOM_LIST_KEY = 'museum-rooms-v1'
 export const LEGACY_ROOM: RoomInfo = { id: 'grand-hall', name: 'Grand Hall', createdAt: 0, ownerId: 'museum' }
+
+export function connectRoomNetwork(userId: UserId, token: Jwt | null) {
+  const hub = connectDocument(LEGACY_ROOM.id, userId, token)
+  migrateSavedRooms(hub.doc)
+  let active: P2PConnection | null = null
+  let closed = false
+
+  const stopActive = () => {
+    const previous = active
+    active = null
+    if (previous && previous !== hub) {
+      void previous.destroy().catch((error: unknown) => {
+        console.error('Failed to close room connection:', error)
+      })
+    }
+  }
+
+  return {
+    hub,
+    join: (room: RoomInfo) => {
+      if (closed) throw new Error('The room network has been closed.')
+      if (!isRoomInfo(room)) throw new Error('Invalid room information.')
+      stopActive()
+      active = room.id === LEGACY_ROOM.id ? hub : connectDocument(room.id, userId, token)
+      return active
+    },
+    leave: stopActive,
+    destroy: async () => {
+      if (closed) return
+      closed = true
+      const previous = active
+      active = null
+      await Promise.all([
+        previous && previous !== hub ? previous.destroy() : Promise.resolve(),
+        hub.destroy(),
+      ])
+    },
+  }
+}
+
+export type RoomNetwork = ReturnType<typeof connectRoomNetwork>
 
 export function isRoomInfo(value: unknown): value is RoomInfo {
   if (!value || typeof value !== 'object') return false
