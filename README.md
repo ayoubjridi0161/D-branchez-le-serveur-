@@ -22,7 +22,8 @@
 8. [Déploiement](#8-déploiement)
 9. [Lancer le projet en local](#9-lancer-le-projet-en-local)
 10. [Vérifier soi-même que les données ne passent pas par le serveur](#10-vérifier-soi-même-que-les-données-ne-passent-pas-par-le-serveur)
-11. [Équipe](#13-équipe)
+11. [Limites connues](#11-limites-connues)
+12. [Équipe](#13-équipe)
 
 ---
 
@@ -275,9 +276,25 @@ npm run dev                 # http://localhost:5173
 4. **Constat :** aucune requête n'est envoyée à l'API (`onrender.com`) pendant les échanges ; seuls les appels de connexion y apparaissent.
 5. **Test ultime :** arrêter l'API. Les joueurs déjà connectés continuent d'échanger et de se synchroniser.
 
+## 11. Limites connues
+
+Nous les assumons, car elles sont inhérentes au P2P :
+
+| Limite | Explication | Atténuation |
+|---|---|---|
+| **Disponibilité des pairs** | Si personne n'est en ligne, un nouveau visiteur ne peut rien recevoir | Copie locale IndexedDB ; chaque lecteur devient une copie supplémentaire |
+| **Persistance** | Aucune copie « de référence » : si tous les navigateurs effacent leurs données, l'historique est perdu | Réplication naturelle entre les pairs |
+| **Réseaux restrictifs (NAT strict, Wi-Fi d'entreprise)** | La connexion directe WebRTC peut échouer | Serveur TURN de secours ; partage de connexion mobile pour la démonstration |
+| **Infrastructure de connexion** | Les brokers MQTT et STUN publics n'ont pas de garantie de service | Liste de brokers configurable ; possibilité d'auto-héberger la signalisation |
+| **Métadonnées visibles** | Les brokers publics voient les identifiants de salle et les adresses réseau (jamais le contenu) | Identifiants de salle non devinables |
+| **Modération** | Pas d'autorité centrale pour supprimer un contenu abusif | Contributions signées, donc attribuables ; signalement à prévoir |
+| **Dépendance au compte** | Contribuer nécessite une identité délivrée par l'API | Les identités déjà délivrées restent valides si l'API est indisponible |
+
+> **Notre position :** l'architecture est **décentralisée pour les données**, pas **sans aucune infrastructure**. Deux navigateurs ne peuvent pas se trouver sans un point de rendez-vous initial ; après cette mise en relation, les données circulent directement entre eux.
+
 ---
 
-## 11. Équipe
+## 12. Équipe
 
 **X-Men** 
 Nuit de l'Info 2026 · du 3 au 4 décembre 2026
