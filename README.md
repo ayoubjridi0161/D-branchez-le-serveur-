@@ -1,6 +1,6 @@
 # Museum P2P — « Débranchez le serveur ! »
 
-> **Nuit de l'Info 2026 · Défi AXOPEN · Équipe X-Men** (ISITCOM Hammam Sousse)
+> **Nuit de l'Info 202 · Équipe X-Men**
 > Espace collaboratif pair-à-pair intégré au musée virtuel de l'équipe : les joueurs d'une même salle échangent directement de navigateur à navigateur, sans serveur applicatif pour relayer leurs données.
 
 | | Lien |
